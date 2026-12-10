@@ -3,6 +3,15 @@
 #+PROPERTY: header-args+ :mkdirp yes
 #+PROPERTY: header-args+ :padline no
 #+PROPERTY: header-args+ :results silent
+* FOOT
+
+#+begin_src ini :tangle ~/.config/foot/foot.ini
+  font=monospace:size=11
+  [colors-dark]
+  background=000000
+  foreground=ffffff
+#+end_src
+
 * NIRI
 
 #+begin_src kdl :tangle ~/.config/niri/config.kdl

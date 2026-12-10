@@ -439,7 +439,7 @@ This are used in tangle logic in other files
   (keymap-global-set "C-c z" 'ts-toggle-maximize-window)
 #+end_src
 
-* DESKTOP
+* COMMENT DESKTOP
 
 #+begin_src emacs-lisp
   (use-package desktop
