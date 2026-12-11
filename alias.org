@@ -4,16 +4,6 @@
 #+PROPERTY: header-args+ :padline no
 #+PROPERTY: header-args+ :results silent
 #+PROPERTY: header-args+ :tangle ~/.alias
-* Paranoia
-
-Everyone is fallable...
-
-#+begin_src shell
-  alias cp='cp -i'
-  alias rm='rm -i'
-  alias mv='mv -i'
-#+end_src
-
 * Humanify
 
 Who reads bytes for crying out loud?
@@ -30,18 +20,15 @@ I'm not JUST a wet robot Goddamnit!
 Do not be tempted to add more you deviant.
 
 #+begin_src shell
-  alias cat='bat -p'
   alias e='emacs -nw'
   alias ec='emacsclient -c -a "" -nw'
   alias g=git
-  alias l='lsd -a'
-  alias ll='lsd -la'
+  alias l='ls -a'
+  alias ll='ls -la'
   alias lg='lazygit'
-  alias tree='lsd --tree'
   alias mkdir='mkdir -p'
   alias pg='pgrep -ail'
   alias pingg='ping -c 1 google.com'
-  alias vi='nvim'
   alias se=sudoedit
 #+end_src
 
