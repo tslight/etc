@@ -63,8 +63,8 @@
   vim.cmd.colorscheme("quiet")
 
   vim.g.mapleader = " "
-  vim.keymap.set("n", "<leader>w", ':wall', { desc = "Write" })
-  vim.keymap.set("n", "<leader>q", ':q!',   { desc = "Quit" })
+  vim.keymap.set("n", "<leader>w", ':wall<cr>', { desc = "Write" })
+  vim.keymap.set("n", "<leader>q", ':q!<cr>',   { desc = "Quit" })
   vim.keymap.set("n", "<leader>e", ':e ', { desc = "Edit" })
   vim.keymap.set("n", "<leader>b", ':b ', { desc = "Buffers" })
   vim.keymap.set("n", "<leader>n", ':bn<cr>', { desc = "Buffer Next" })
