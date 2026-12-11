@@ -1,6 +1,6 @@
 #+TITLE: Arch Linux Battery Optimization Guide
 #+AUTHOR: Fleet Configuration Docs
-#+DESCRIPTION: Tailored power management for ThinkPad X13 (AMD), ThinkPad X280 (Intel), and 2015 MacBook Pro 15".
+#+DESCRIPTION: Tailored power management for ThinkPad X13 (AMD), ThinkPad X280 (Intel), 2015 MacBook Pro 15", and Early-2014 MacBook Air 11".
 #+STARTUP: showall
 
 * INTRODUCTION
@@ -13,6 +13,7 @@ Because your devices feature structurally different architectures, they require 
 | *ThinkPad X13* | AMD Ryzen / Radeon | =power-profiles-daemon= | Native =amd-pstate=, custom udev rule |
 | *ThinkPad X280* | Intel Kaby Lake / iGPU | =TLP= | ACPI Thresholds, =intel-undervolt= |
 | *MacBook Pro 15"* | Intel Haswell/Broadwell | =TLP= | OS Spoofing, =mbpfan=, =intel-undervolt= |
+| *MacBook Air 11"* | Intel Haswell-ULT / HD 5000 | =TLP= | =schedutil= + EPB, runtime PM, i965 VA-API |
 
 ---
 
@@ -179,12 +180,460 @@ sudo systemctl enable --now intel-undervolt
 
 ---
 
-* SECTION 4: REAL-TIME AUDITING
-On any of the three systems, disconnect the charger, let the machine idle for 60 seconds, and run:
+* SECTION 4: THE 11" MACBOOK AIR (MacBookAir6,1)
+
+The Air is the most frugal machine in the fleet. It has a 15W Haswell-ULT
+chip, a low-resolution TN panel and no discrete GPU. With careful tuning its idle
+draw can get close to the X280's. Unlike the MBP 15", it needs no OS spoofing. Most
+of the remaining savings come from the backlight, the Wi-Fi blob, devices
+that are never put to sleep, and video decoding.
+
+** 4.0 Hardware Identification
+The board ID =MacBookAir6,1= was used by both the Mid-2013 and the Early-2014
+11" Air. You can tell them apart by the CPU:
+
+| Model                  | CPU options                        |
+|------------------------+------------------------------------|
+| Mid 2013 (MD711LL/A)   | i5-4250U 1.3GHz, i7-4650U 1.7GHz   |
+| Early 2014 (MD711LL/B) | *i5-4260U 1.4GHz*, i7-4650U 1.7GHz |
+
+This machine reports an *i5-4260U*, so it is actually the
+*Early 2014* model. Power-wise the two are identical. Check with:
+
+#+BEGIN_SRC bash
+cat /sys/class/dmi/id/product_name   # MacBookAir6,1
+lscpu | grep 'Model name'             # i5-4260U => Early 2014
+cat /sys/class/dmi/id/bios_version    # MBA61.88Z.0107.B00.1804111137 (latest, 2018)
+#+END_SRC
+
+| Component   | Hardware                                   | Linux driver             | Power notes                                                |
+|-------------+--------------------------------------------+--------------------------+------------------------------------------------------------|
+| CPU         | i5-4260U, 2C/4T, 0.8-2.7GHz, 15W           | =intel_pstate= (passive) | No HWP, so EPB is used instead of EPP. Reaches C10         |
+| GPU         | Intel HD 5000 (0x0a26), 200-1000MHz        | =i915=                   | VA-API via =libva-intel-driver= (*not* intel-media-driver) |
+| Display     | 11.6" 1366x768 TN                          | =acpi_video0= backlight  | Biggest single consumer                                    |
+| Storage     | Samsung AHCI SSD (144d:1600)               | =ahci=                   | SATA ALPM capable                                          |
+| Wi-Fi       | BCM4360 802.11ac (14e4:43a0)               | =wl= (broadcom-wl-dkms)  | Proprietary blob, no runtime PM                            |
+| Camera      | FaceTime HD (14e4:1570)                    | none bound               | Powered and idle unless runtime PM is allowed              |
+| Thunderbolt | Cactus Ridge DSL3510                       | =thunderbolt=            | Kernel powers it down when idle on Macs                    |
+| Audio       | Cirrus CS4208 + HDMI                       | =snd_hda_intel=          |                                                            |
+| Input       | Internal USB keyboard/trackpad (05ac:0290) | =hid_apple=, =bcm5974=   | Sits on xHCI, so be careful with USB autosuspend           |
+| SMC         | Fan 1200-6500 RPM, keyboard LED, ALS       | =applesmc=               | No charge-threshold support in mainline                    |
+| Battery     | 38Wh (5100mAh @ 7.6V), bq20z451            | =sbs= / ACPI             | Reports current, not power                                 |
+
+** 4.1 Audit Snapshot (2026-12-11)
+
+Here is what the live system showed before tuning. Use it as a baseline.
+
+*Already good:*
+
+- The CPU reaches *C10*. Most idle time is in C9/C10, so the deep package
+  C-states work without =apple_set_os=.
+- =mem_sleep= is =[deep]=, so suspend uses real S3 rather than s2idle.
+- The keyboard backlight is off.
+- zram swap is used and zswap is disabled. That is fine.
+
+*Gaps:*
+
+- *No power daemon is installed*: there is no TLP and no PPD.
+- SATA link power policy is =max_performance=.
+- =nmi_watchdog=1= and =dirty_writeback_centisecs=500=.
+- Runtime PM is =on= (never suspend) for xHCI, LPSS, HECI, the *driverless
+  FaceTime camera*, the Wi-Fi card and the SSD controller.
+- The backlight is at *100/100*.
+- =iw= and a VA-API driver are not installed.
+- Battery health is *~74%* (3766/5100 mAh) after 304 cycles. Treat runtime
+  estimates accordingly.
+- A Realtek RTL8821AU USB Wi-Fi dongle (=rtw88_8821au=) was attached at
+  boot alongside the internal card.
+
+** 4.2 How This Differs From The MBP 15" Section
+
+- *Skip =apple_set_os=.* It only matters for exposing the iGPU on dual-GPU
+  MacBook Pros. The Air has one GPU and already reaches C10.
+- *Skip =mbpfan=.* The SMC already keeps the single fan at its 1200 RPM
+  floor at idle. =mbpfan= changes noise, not battery life.
+- *Governor choice matters.* Without HWP, the kernel runs =intel_pstate=
+  in *passive* mode (=intel_cpufreq= driver). In passive mode the
+  =powersave= governor *pins the CPU at 800MHz*, which is not what the
+  X280 config means by it. Use =schedutil= on both AC and battery.
+- *No charge thresholds* through TLP. See 4.4.
+
+** 4.3 TLP Drop-in For The Air
+
+Install the packages. =iw= is needed for TLP's Wi-Fi power-save
+handling.
+
+#+BEGIN_SRC bash
+sudo pacman -S tlp tlp-rdw iw powertop
+sudo systemctl enable --now tlp.service
+sudo systemctl mask systemd-rfkill.service systemd-rfkill.socket
+#+END_SRC
+
+Put these settings in a drop-in rather than editing =/etc/tlp.conf=:
+
+#+BEGIN_SRC conf :tangle /sudo::/etc/tlp.d/10-macbookair6-1.conf
+# --- CPU (Haswell, intel_pstate passive / intel_cpufreq, no HWP) ---
+# 'powersave' in passive mode = pinned at min freq; use schedutil.
+CPU_SCALING_GOVERNOR_ON_AC=schedutil
+CPU_SCALING_GOVERNOR_ON_BAT=schedutil
+# Without HWP this sets the Energy Performance Bias (EPB) MSR.
+CPU_ENERGY_PERF_POLICY_ON_AC=balance_performance
+CPU_ENERGY_PERF_POLICY_ON_BAT=power
+# Turbo (1.4 -> 2.7GHz) costs a lot of heat on a 15W fanned chassis.
+# Set to 1 if the desktop feels sluggish on battery.
+CPU_BOOST_ON_AC=1
+CPU_BOOST_ON_BAT=0
+
+# --- Intel HD 5000 (200-1000MHz) ---
+INTEL_GPU_MIN_FREQ_ON_BAT=200
+INTEL_GPU_MAX_FREQ_ON_BAT=600
+INTEL_GPU_BOOST_FREQ_ON_BAT=600
+
+# --- Storage: Samsung AHCI SSD ---
+SATA_LINKPWR_ON_AC=med_power_with_dipm
+SATA_LINKPWR_ON_BAT=med_power_with_dipm
+
+# --- PCIe ---
+# 'powersave' is the safe choice. Try 'powersupersave' and watch dmesg
+# for wl / thunderbolt errors.
+PCIE_ASPM_ON_BAT=powersave
+
+# --- Runtime PM ---
+RUNTIME_PM_ON_AC=on
+RUNTIME_PM_ON_BAT=auto
+# Keep TLP's defaults and add the wl blob, which has no runtime-PM support.
+RUNTIME_PM_DRIVER_DENYLIST="mei_me nouveau radeon xhci_hcd wl"
+
+# --- USB ---
+USB_AUTOSUSPEND=1
+# Uncomment if the internal keyboard/trackpad lags after idle:
+#USB_DENYLIST="05ac:0290"
+
+# --- Radios ---
+WIFI_PWR_ON_AC=off
+WIFI_PWR_ON_BAT=on
+DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE="bluetooth"
+
+# --- Audio (CS4208) ---
+SOUND_POWER_SAVE_ON_AC=1
+SOUND_POWER_SAVE_ON_BAT=1
+SOUND_POWER_SAVE_CONTROLLER=Y
+
+# --- Kernel ---
+NMI_WATCHDOG=0
+
+# --- Battery ---
+# Apple SMC: START/STOP_CHARGE_THRESH_BAT0 are not supported, see 4.4.
+#+END_SRC
+
+Apply and check:
+
+#+BEGIN_SRC bash
+sudo tlp start
+sudo tlp-stat -p -e -s       # processor, PCIe runtime PM, system
+cat /sys/class/scsi_host/host*/link_power_management_policy
+cat /sys/devices/system/cpu/cpu0/power/energy_perf_bias  # 15 = power
+#+END_SRC
+
+/Note:/ Noctalia's power-profile widget talks the =power-profiles-daemon=
+D-Bus API. Do *not* install PPD alongside TLP to get it. Recent TLP
+(1.9+, the repo ships 1.11) includes =tlp-pd=, which provides that API on
+top of TLP's own profiles. Check with =pacman -Ql tlp | grep tlp-pd= and
+enable it if present.
+
+** 4.4 Battery Charge Limiting
+
+Mainline =applesmc= does not expose =charge_control_end_threshold=, so
+neither TLP nor the systemd unit from Section 1.4 works here.
+
+- *Option:* the AUR =applesmc-next-dkms= module adds the threshold through
+  the SMC =BCLM= key on supported Intel Macs. Support on Haswell-era Airs is
+  not guaranteed. After installing it, check that
+  =/sys/class/power_supply/BAT0/charge_control_end_threshold= exists
+  before relying on it.
+- *Otherwise:* the pack is already at ~74% health. On a daily
+  desk-bound machine, the best you can do is avoid keeping it at 100% on a
+  hot desk.
+
+** 4.5 Wi-Fi (BCM4360 / =wl=)
+
+- =14e4:43a0= is *not* supported by =brcmfmac= or =b43=, so the =wl= blob
+  is the only option. The =brcmfmac.org= workaround does not apply as
+  written.
+- =wl= cannot be runtime-suspended, which is why it is on the TLP
+  denylist. The two levers are 802.11 power save (=WIFI_PWR_ON_BAT=on=,
+  check with =iw dev wlan0 get power_save=) and turning the radio off when
+  it is not needed (=rfkill block wlan=).
+- *Unplug the RTL8821AU dongle on battery.* A second radio keeps a USB link
+  awake and adds its own draw. If both are present,
+  NetworkManager/iwd may also keep both scanning.
+- If Wi-Fi is dead after resume, adapt the =brcmfmac.org= unit to =wl=:
+  replace =brcmfmac= with =wl= in both =ExecStart= and =ExecStop=.
+
+** 4.6 Display & Graphics
+
+The backlight dominates idle draw on this machine. Lowering it usually
+saves more than any other single tweak.
+
+#+BEGIN_SRC bash
+brightnessctl -d acpi_video0 set 40%
+brightnessctl -d smc::kbd_backlight set 0
+#+END_SRC
+
+*Hardware video decode.* HD 5000 is Haswell, which the newer
+=intel-media-driver= (iHD, Broadwell+) does not support. Use the legacy
+=i965= driver:
+
+#+BEGIN_SRC bash
+sudo pacman -S libva-intel-driver libva-utils
+vainfo   # should list H264/MPEG2/VC1, no VP9/AV1
+#+END_SRC
+
+Haswell cannot decode VP9 or AV1 in hardware. YouTube in a browser will
+therefore fall back to the CPU and drain the battery. Force H.264 with an
+extension such as =enhanced-h264ify=, or use =mpv= with =--hwdec=vaapi=.
+
+*FBC / PSR.* Check whether framebuffer compression and panel self refresh
+are active (needs root):
+
+#+BEGIN_SRC bash
+sudo cat /sys/kernel/debug/dri/0/i915_fbc_status
+sudo cat /sys/kernel/debug/dri/0/i915_edp_psr_status
+#+END_SRC
+
+If either is disabled, you can try forcing it. This machine boots a UKI,
+so add the flags to =/etc/kernel/cmdline= and rebuild with
+=sudo mkinitcpio -P=:
+
+#+BEGIN_SRC text
+i915.enable_fbc=1 i915.enable_psr=1
+#+END_SRC
+
+Revert if you see flicker, stale screen regions or freezes after idle.
+
+** 4.7 Idle Devices: Camera & Thunderbolt
+
+- *FaceTime HD camera* has no driver bound, but it stays powered while
+  =power/control= is =on=. TLP's =RUNTIME_PM_ON_BAT=auto= covers it.
+  Verify that it suspends:
+  
+  #+BEGIN_SRC bash
+  cat /sys/bus/pci/devices/0000:02:00.0/power/runtime_status  # want: suspended
+  #+END_SRC
+  
+  If you actually want the camera, install =facetimehd-dkms= (AUR). It
+  needs firmware extracted with =facetimehd-firmware=.
+  
+- *Thunderbolt:* on Macs the kernel powers the controller down when nothing
+  is attached. Check =/sys/bus/pci/devices/0000:07:00.0/power/runtime_status=.
+  If it stays =active= with nothing plugged in, check that =control= is
+  =auto= (TLP sets this).
+
+** 4.8 Suspend
+
+- S3 (=deep=) is the default and the right choice.
+  
+- *Immediate wake from suspend* is a common MacBook problem. If the lid
+  closes and the machine wakes straight back up, the usual cause is
+  =XHC1=. Disable it as a wake source. Writing to =/proc/acpi/wakeup=
+  /toggles/ the state, so only do this while it shows =*enabled=:
+  
+  #+BEGIN_SRC conf :tangle no
+  # /etc/tmpfiles.d/disable-xhc1-wakeup.conf
+  w /proc/acpi/wakeup - - - - XHC1
+  #+END_SRC
+  
+  =LID0= stays enabled, so opening the lid still wakes the machine.
+  
+- There is no disk swap (zram only), so hibernate and
+  suspend-then-hibernate are unavailable. Check overnight S3 drain by
+  comparing =capacity= before and after.
+
+** 4.9 Undervolting (Optional)
+
+Haswell has a fully integrated voltage regulator (FIVR). Microcode
+=0x26= does not carry the Plundervolt lockout, so =intel-undervolt= works.
+On Haswell the core and cache share a voltage plane, so keep their offsets
+identical. Start conservatively:
+
+#+BEGIN_SRC conf :tangle no
+# /etc/intel-undervolt.conf
+undervolt 0 'CPU' -50
+undervolt 1 'GPU' -30
+undervolt 2 'CPU Cache' -50
+#+END_SRC
+
+#+BEGIN_SRC bash
+sudo pacman -S intel-undervolt stress-ng
+sudo intel-undervolt apply
+stress-ng --cpu 4 --timeout 10m   # also do a suspend/resume cycle
+sudo systemctl enable --now intel-undervolt
+#+END_SRC
+
+Step the CPU/cache offset down 10mV at a time. Back off 10-15mV from the
+first value that crashes. The win here is mostly lower temperatures and
+less fan noise under load. Idle draw barely changes.
+
+** 4.10 Verification Checklist
+
+#+BEGIN_SRC bash
+# Battery draw in watts (this pack reports current, not power)
+awk '{print}' /sys/class/power_supply/BAT0/{current_now,voltage_now} \
+  | paste -sd' ' | awk '{printf "%.2f W\n", $1*$2/1e12}'
+
+# Devices still held awake
+grep -H . /sys/bus/pci/devices/*/power/runtime_status | grep -v suspended
+
+# C-state residency (C9/C10 should dominate at idle)
+sudo powertop    # "Idle stats" tab
+#+END_SRC
+
+** 4.11 Storage: TRIM, SSD Health & Fewer Writes
+
+The Air's SSD is an Apple-branded Samsung blade (=APPLE SSD SM0256F=,
+PCIe AHCI controller =144d:1600=) under LUKS. When the machine felt
+"extremely slow", storage turned out to be the bottleneck, not RAM or
+CPU.
+
+*** Audit (2026-12-11)
+
+- I/O pressure (=/proc/pressure/io=) sat at 30-90% /full/. Processes were
+  stalled on the disk while the CPU was half idle and memory pressure was
+  zero.
+- *TRIM had never reached the SSD.* =fstrim.timer= was enabled, but
+  =/sys/block/dm-0/queue/discard_max_bytes= was =0=. LUKS drops discards
+  unless they are explicitly allowed, so every weekly trim did nothing.
+- Direct latency tests, before and right after the first real trim:
+
+| Test (=dd=, direct I/O)                     | Measured          | Healthy for this SSD |
+|---------------------------------------------+-------------------+----------------------|
+| 4K writes                                   | 137 ms each       | <1 ms                |
+| 4K synced writes (each forces a flush)      | 850 ms each       | a few ms             |
+| 32 MiB sequential write                     | 2.9 MB/s          | ~400 MB/s            |
+| 32 MiB sequential read                      | 104 MB/s          | ~700 MB/s            |
+
+There were no kernel ATA errors, and =sda= was as slow as =dm-0=, so
+encryption isn't the cause. The drive itself is.
+
+*SMART (2026-12-11): healthy.*
+- PASSED, with 0 reallocated sectors, 0 pending sectors, 0 CRC errors and
+  no logged errors.
+- Wear-levelling at 189 against a threshold of 100.
+- 4,446 power-on hours and ~10.7 TiB written, which is light for a 256GB
+  drive.
+- 56°C under use (73°C lifetime max).
+
+Worn-out flash is therefore ruled out. Runtime PM was also ruled out:
+the controller, ATA port and disk all show =runtime_suspended_time= 0,
+so they never suspend. About 15 minutes after the first trim, writes had
+improved roughly 7x (4K writes 137 → 19 ms), but reads fluctuated
+(104 → 11 MB/s). That fits a drive still processing ~220GB of
+newly-trimmed blocks in the background.
+
+*** Allow TRIM Through LUKS
+
+For LUKS2, this is stored in the header, so no initramfs or bootloader
+change is needed:
+
+#+BEGIN_SRC bash
+sudo cryptsetup --allow-discards --persistent refresh root
+sudo fstrim -v /                                   # first trim; can take a while
+cat /sys/block/dm-0/queue/discard_max_bytes        # must be non-zero
+systemctl is-enabled fstrim.timer                  # weekly trim from now on
+#+END_SRC
+
+For LUKS1 (where =--persistent= is refused), add =:allow-discards= to the
+=cryptdevice== entry in =/etc/kernel/cmdline= instead, then run
+=sudo mkinitcpio -P=:
+
+#+BEGIN_SRC text
+cryptdevice=PARTUUID=<luks-partuuid>:root:allow-discards
+#+END_SRC
+
+/Trade-off:/ with discards allowed, someone examining the raw disk can
+see which blocks are free. The Arch wiki considers that acceptable for
+most threat models.
+
+*** Lower dm-crypt Latency (Optional)
+
+By default, dm-crypt queues every read and write through kernel
+workqueues. That helps spinning disks but adds latency on SSDs.
+Bypassing them is also persistent on LUKS2:
+
+#+BEGIN_SRC bash
+sudo cryptsetup --perf-no_read_workqueue --perf-no_write_workqueue --persistent refresh root
+sudo dmsetup table root | grep -o 'no_.*workqueue'     # verify
+#+END_SRC
+
+*** SSD Health (SMART)
+
+The drive is 11+ years old. Very slow writes with no kernel errors can
+mean worn-out flash, or a drive still busy with internal clean-up after
+its first trim. Check:
+
+#+BEGIN_SRC bash
+sudo pacman -S --needed smartmontools
+sudo smartctl -a /dev/sda
+# Look at: SMART overall-health result, Wear_Leveling_Count /
+# Percent_Lifetime_Remain, Reallocated_Sector_Ct, Runtime_Bad_Block,
+# Uncorrectable_Error_Cnt and the error log at the end.
+#+END_SRC
+
+*** Re-test Latency
+
+Run this after leaving the machine idle on AC for a while following the
+first trim. SSDs often reclaim trimmed blocks in the background.
+
+#+BEGIN_SRC bash
+T=~/.cache/iolat-test.bin
+dd if=/dev/zero of=$T bs=4k count=64 oflag=direct conv=notrunc         # 4K writes
+dd if=/dev/zero of=$T bs=4k count=16 oflag=direct,dsync conv=notrunc   # synced writes
+dd if=/dev/zero of=$T bs=1M count=32 oflag=direct                      # sequential write
+dd if=$T of=/dev/null bs=1M iflag=direct                               # sequential read
+rm -f $T
+cat /proc/pressure/io
+#+END_SRC
+
+*** If It Stays Slow: Replace The SSD
+
+If SMART shows wear, or latency is still in the hundreds of ms after a
+day of idle time with TRIM working, the drive is failing. The Air's
+firmware (=MBA61.88Z.0107.B00.1804111137=, 2018) supports booting from
+*NVMe*. A cheap Apple-blade-to-M.2 adapter plus any current M.2 NVMe SSD
+is therefore a drop-in upgrade, many times faster than even a healthy
+original drive. Some NVMe drives draw more power during sleep on these
+Macs, so check suspend drain afterwards (see 4.8).
+
+*** Fewer Writes
+
+These reduce writes on any SSD, and matter most while this one is slow:
+
+- *=noatime=* on the root filesystem. It stops a metadata write every
+  time a file is read. Change =relatime= to =noatime= on the =/= line in
+  =/etc/fstab=, then =sudo mount -o remount /=.
+
+  #+BEGIN_SRC text
+  UUID=<root-fs-uuid>	/	ext4	rw,noatime	0 1
+  #+END_SRC
+
+- *Firefox session saves* every 60 s instead of every 15 s
+  (=browser.sessionstore.interval=). This is in =browsers.org= under
+  /Fewer Disk Writes/.
+
+---
+
+* SECTION 5: REAL-TIME AUDITING
+
+On any of the four systems, disconnect the charger, let the machine
+idle for 60 seconds, and run:
+
 #+BEGIN_SRC bash
 sudo powertop
 #+END_SRC
+
 Navigate to the **Overview** tab to trace live power draw:
+
 - *X280 Target:* 3.5W - 5.5W
 - *X13 Target:* 4.0W - 6.0W
 - *MacBook Pro Target:* 7.0W - 9.5W (higher idle expected due to Retina display architecture)
+- *MacBook Air Target:* 4.0W - 6.0W at ~40% brightness, Wi-Fi associated, no dongle

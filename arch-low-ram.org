@@ -1,0 +1,246 @@
+#+TITLE: Arch Linux On 4GB Of RAM
+#+DESCRIPTION: Mitigating memory exhaustion on the Early-2014 MacBook Air 11" (MacBookAir6,1).
+#+STARTUP: showall
+#+PROPERTY: header-args :cache yes
+#+PROPERTY: header-args+ :mkdirp yes
+#+PROPERTY: header-args+ :padline no
+#+PROPERTY: header-args+ :results silent
+#+PROPERTY: header-args+ :tangle-mode (identity #o644)
+#+PROPERTY: header-args+ :tangle no
+
+* INTRODUCTION
+
+The MacBook Air's 4GB of RAM is soldered to the board and cannot be
+upgraded, so all mitigation has to happen in software. The goals are:
+
+1. Use less memory in the first place (mostly Firefox).
+2. Stretch what is left with compressed swap (zram).
+3. When memory does run out, kill one browser tab instead of freezing the
+   whole machine.
+
+Config blocks tangle to their target files (=C-c C-v t=). Shell blocks are
+=:tangle no= and are meant to be run by hand.
+
+** Audit Snapshot (2026-12-11)
+
+| Item                 | Value                                       |
+|----------------------+---------------------------------------------|
+| RAM                  | 3.8GiB usable                               |
+| zram                 | 1.9GiB (generator default: half of RAM)     |
+| zram compression     | zstd, ~3.5:1 (556MiB data in 158MiB)        |
+| Swap in use          | 642MiB, ~890MiB RAM available               |
+| =vm.swappiness=      | 60 (kernel default)                         |
+| OOM handling         | none (=systemd-oomd= disabled, no earlyoom) |
+| MGLRU                | enabled (=0x0007=), =min_ttl_ms=0=          |
+| Disk swap            | none (211GB free on encrypted root)         |
+| Biggest consumer     | Firefox, ~3-4GB RSS across its processes    |
+| Extensions alone     | ~385MB (=WebExtensions= process)            |
+
+The rest of the system (niri, PipeWire, iwd, systemd-networkd, Emacs) is
+already lean. Firefox is the one thing worth attacking.
+
+Note that summed RSS over-counts shared memory, so the Firefox figure is
+an upper bound. =about:processes= gives a better per-tab view.
+
+---
+
+* SECTION 1: REIN IN FIREFOX
+
+This gives the biggest win. The preferences below are *tangled from
+[[file:browsers.org][browsers.org]]* (section /Low Memory/), together with the
+rest of the =user.js=. They are repeated here for reference only, so that
+two files never overwrite each other's =user.js=.
+
+#+BEGIN_SRC js :tangle no
+// Unload background tabs when the system runs low on memory.
+user_pref("browser.tabs.unloadOnLowMemory", true);
+
+// One content process per site instead of several.
+user_pref("dom.ipc.processCount.webIsolated", 1);
+
+// Don't keep rendered back/forward pages in RAM.
+user_pref("browser.sessionhistory.max_total_viewers", 0);
+
+// Cap the in-memory cache at 64MB (value is in KB).
+user_pref("browser.cache.memory.capacity", 65536);
+#+END_SRC
+
+** 1.1 Extensions
+
+~385MB for extensions is a lot on a 4GB machine. Open =about:memory=
+(Measure) and =about:processes= to find the heavy ones, then remove
+anything you can live without.
+
+uBlock Origin is the exception. It *saves* memory, because ad and
+tracker scripts never load.
+
+** 1.2 Site Isolation (Trade-off)
+
+Turning off Fission (site isolation) cuts the number of content processes
+dramatically. It also weakens protection against cross-site attacks such
+as Spectre-style leaks between tabs. Only use it if the rest of this
+document isn't enough:
+
+#+BEGIN_SRC js :tangle no
+user_pref("fission.autostart", false);
+#+END_SRC
+
+** 1.3 Habits
+
+- Use a tab-discarding extension such as Auto Tab Discard, or just keep
+  fewer tabs open. This beats any preference.
+- Prefer web versions of Electron apps (Discord, Slack, VS Code). Each
+  Electron app costs hundreds of MB, but a tab in an already-running
+  Firefox costs far less.
+
+---
+
+* SECTION 2: KILL A TAB INSTEAD OF FREEZING
+
+Nothing currently steps in before the kernel's own OOM killer. On a 4GB
+machine with zram, memory exhaustion therefore shows up as minutes of
+unresponsiveness first. =earlyoom= acts earlier and can be told what to
+sacrifice.
+
+#+BEGIN_SRC bash :dir /sudo:: :tangle no
+sudo pacman -S --noconfirm --needed earlyoom
+#+END_SRC
+
+With these settings, earlyoom:
+
+- triggers when available RAM drops below 5% *and* free swap drops below
+  10%
+- prefers Firefox content processes, so one tab crashes and can be
+  reloaded
+- avoids the compositor, Emacs, audio and networking
+- sends a desktop notification (=-n=)
+
+#+BEGIN_SRC sh :tangle /sudo::/etc/default/earlyoom
+EARLYOOM_ARGS="-m 5 -s 10 -r 0 --prefer '^(Isolated Web Co|Web Content)$' --avoid '^(niri|moonchild|emacs|tmux|foot|pipewire|wireplumber|systemd|iwd)$' -n"
+#+END_SRC
+
+#+BEGIN_SRC bash :tangle no
+sudo systemctl enable --now earlyoom
+journalctl -u earlyoom -f   # watch it report memory levels
+#+END_SRC
+
+* SECTION 3: STOP THRASHING (MGLRU)
+
+The kernel already runs the multi-generational LRU (=enabled=0x0007=),
+but its thrashing protection is off (=min_ttl_ms=0=). A value of 1000
+makes the kernel keep the working set of the last second
+resident. That prevents the "evict what you're using, read it straight
+back" loop that causes freezing. If that still isn't enough memory,
+the kernel OOM killer fires instead of the machine stalling.
+
+#+BEGIN_SRC conf :tangle /sudo::/etc/tmpfiles.d/mglru.conf
+w- /sys/kernel/mm/lru_gen/min_ttl_ms - - - - 1000
+#+END_SRC
+
+Apply without rebooting:
+
+#+BEGIN_SRC bash :tangle no
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/mglru.conf
+cat /sys/kernel/mm/lru_gen/min_ttl_ms   # 1000
+#+END_SRC
+
+* SECTION 4: ZRAM
+
+** 4.1 Size
+
+Without =zram-size=, zram-generator uses =min(ram / 2, 4096)= MiB, which is
+1.9GiB here. The size is the amount of *uncompressed* data the device can
+hold. At the observed ~3.5:1 ratio, a 3.8GiB zram that is completely full
+uses only about 1.1GiB of real RAM.
+
+=ram * 1.5= is also reasonable. Don't go much higher: if data compresses
+badly, zram can fill real RAM and the machine locks up instead of an OOM
+kill happening.
+
+#+BEGIN_SRC conf :tangle /sudo::/etc/systemd/zram-generator.conf
+[zram0]
+compression-algorithm = zstd
+zram-size = ram
+swap-priority = 100
+#+END_SRC
+
+** 4.2 Kernel Tuning For zram
+
+These are the Arch wiki's recommendations for zram:
+
+- =swappiness= above 100 tells the kernel that swapping (to fast,
+  compressed RAM) is cheaper than dropping file cache.
+- =page-cluster = 0= turns off swap readahead, which only helps rotating
+  disks.
+
+#+BEGIN_SRC conf :tangle /sudo::/etc/sysctl.d/99-vm-zram-parameters.conf
+vm.swappiness = 180
+vm.watermark_boost_factor = 0
+vm.watermark_scale_factor = 125
+vm.page-cluster = 0
+#+END_SRC
+
+** 4.3 Apply
+
+The sysctls take effect immediately. To resize zram, it has to be
+emptied, which means pulling everything currently in it back into RAM.
+With only ~890MiB available, a reboot is the safer option.
+
+#+BEGIN_SRC bash :tangle no
+sudo sysctl --system
+sudo reboot
+# or, after closing some apps:
+# sudo systemctl daemon-reload && sudo systemctl restart systemd-zram-setup@zram0
+#+END_SRC
+
+Verify:
+
+#+BEGIN_SRC bash :tangle no
+zramctl          # DISKSIZE should be ~3.8G
+swapon --show
+#+END_SRC
+
+* SECTION 5: DISK SWAP AS A SAFETY NET
+
+A swapfile at a lower priority than zram only gets used once zram is
+full. It turns hard OOMs into slowdowns, and SSD wear is negligible
+because it is rarely touched. The root filesystem is ext4 on LUKS, so the
+swapfile is encrypted at rest too.
+
+A swapfile at least the size of RAM also makes *hibernation* and
+=suspend-then-hibernate= possible. See section 4.8 of
+=arch-power-management.org=, which currently says they are unavailable.
+Hibernating to a swapfile also needs =resume= and =resume_offset= on the
+kernel command line. That is not covered here.
+
+#+BEGIN_SRC bash :tangle no
+sudo mkswap -U clear --size 6G --file /swapfile
+echo '/swapfile none swap defaults,pri=10 0 0' | sudo tee -a /etc/fstab
+sudo swapon -a
+swapon --show    # zram0 prio 100 first, /swapfile prio 10 second
+#+END_SRC
+
+* SECTION 6: SMALL STUFF
+
+- =/tmp= and =/dev/shm= are tmpfs, so they live in RAM (up to 1.9GiB
+  each). Don't build large AUR packages or extract big archives there.
+  =yay= builds in =~/.cache/yay= by default, which is fine.
+- Keep zswap disabled (=zswap.enabled=0= is already on the kernel command
+  line). zswap and zram on top of each other just compress twice.
+- =systemd-oomd= is an alternative to earlyoom, but Arch ships no
+  =ManagedOOM*= policy for user slices. Without a full desktop
+  environment setting those up, earlyoom is simpler. Don't run both.
+
+* SECTION 7: VERIFICATION
+
+#+BEGIN_SRC bash :tangle no
+free -h
+zramctl
+swapon --show
+sysctl vm.swappiness vm.page-cluster
+cat /sys/kernel/mm/lru_gen/min_ttl_ms
+systemctl status earlyoom
+#+END_SRC
+
+In Firefox, =about:processes= shows per-tab memory, and
+=about:memory= → /Minimize memory usage/ is a quick manual purge.
