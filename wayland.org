@@ -12,7 +12,7 @@
   foreground=ffffff
 #+end_src
 
-* NIRI
+* COMMENT NIRI
 
 #+begin_src kdl :tangle ~/.config/niri/config.kdl
   spawn-at-startup "noctalia"
@@ -186,7 +186,7 @@
   }
 #+end_src
 
-* NIRI-ROR
+* COMMENT NIRI-ROR
 
 #+begin_src shell :tangle ~/bin/niri-rorr.sh :tangle-mode (identity #o755)
 #!/bin/sh
@@ -244,7 +244,7 @@ else
 fi
 #+end_src
 
-* NOCTALIA
+* COMMENT NOCTALIA
 
 #+begin_src toml :tangle ~/.config/noctalia/config.toml
   [bar.default]
