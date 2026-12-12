@@ -27,15 +27,15 @@ no browser sync. All browsers follow the same policy:
 - DuckDuckGo for search.
 - Session restore, dark mode, and memory saving for the 4GB MacBook Air.
 
-| Browser   | Section                                       | Produces                                                                        |
-|-----------+-----------------------------------------------+---------------------------------------------------------------------------------|
-| Firefox   | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =user.js= + =/etc/firefox/policies/policies.json=                               |
-| LibreWolf | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =user.js= + =/etc/librewolf/policies/policies.json= + =librewolf.overrides.cfg= |
-| Chromium  | [[*CHROMIUM][Chromium]]                       | =/etc/chromium/policies/{managed,recommended}/= + flags                         |
+| Browser   | Section                                       | Produces                                                                                      |
+|-----------+-----------------------------------------------+-----------------------------------------------------------------------------------------------|
+| Firefox   | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =/usr/lib/firefox/firefox.cfg= (+ =autoconfig.js=) + =/etc/firefox/policies/policies.json= |
+| LibreWolf | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =librewolf.overrides.cfg= + =/etc/librewolf/policies/policies.json=                          |
+| Chromium  | [[*CHROMIUM][Chromium]]                       | =/etc/chromium/policies/{managed,recommended}/= + flags                                       |
 
-Each target is only tangled if its browser is installed (and, for
-=user.js=, if its profile exists). Tangle the whole file with
-=C-c C-v t=.
+Each target is only tangled if its browser is installed. None of them
+needs a browser profile, so a new machine can be tangled before any
+browser has been started. Tangle the whole file with =C-c C-v t=.
 
 * FIREFOX & LIBREWOLF
 
@@ -47,38 +47,35 @@ no longer needed for anything except bookmarks and history (see [[*LEAVING FIREF
 It produces two files, and each one is tangled for *both* Firefox and
 LibreWolf:
 
-| File            | What it holds                                                  | Scope                  |
-|-----------------+----------------------------------------------------------------+------------------------|
-| =user.js=       | Preferences (privacy, UI, behaviour, memory)                   | One profile            |
-| =policies.json= | Add-ons, theme, search engine, telemetry and AI kill switches  | System-wide, needs root |
+| File            | What it holds                                                 | Scope                             |
+|-----------------+---------------------------------------------------------------+-----------------------------------|
+| Preferences     | Privacy, UI, behaviour and memory prefs (=user_pref= lines)   | Every profile, current and future |
+| =policies.json= | Add-ons, theme, search engine, telemetry and AI kill switches | System-wide, needs root           |
 
 *** How It Tangles
 
 - Every =js= block contributes to the =user-js= noweb reference, in file
-  order. The two blocks in [[*TANGLE TARGETS][Tangle Targets]] assemble
-  them into one =user.js= per browser.
-- Blocks marked =:noweb-ref none= are opt-in extras. They are left out of
-  =user.js= until that header is removed.
+  order. [[*TANGLE TARGETS][Tangle Targets]] assembles them into each
+  browser's startup config file: =firefox.cfg= for Firefox, and
+  =librewolf.overrides.cfg= for LibreWolf.
+- Blocks marked =:noweb-ref none= are opt-in extras. They are left out
+  until that header is removed.
 - The JSON in [[*POLICIES.JSON][policies.json]] is a single named block. It
   is tangled to both browsers' system policy paths.
-- Anything that can't be found is skipped (=:tangle no=) instead of being
-  written to a wrong path. That covers a browser that isn't installed, or
-  a profile that doesn't exist yet. *Launch each browser once and quit it
-  before tangling*, so its profile exists.
+- A browser that isn't installed is skipped (=:tangle no=) instead of
+  being written to a wrong path.
 
 *** Where Things Go
 
-|                 | Firefox                                            | LibreWolf                                                                    |
-|-----------------+----------------------------------------------------+------------------------------------------------------------------------------|
-| Profile dir     | =~/.config/mozilla/firefox/<salt>.default-release= | =~/.config/librewolf/librewolf/<salt>.default-release= (or =~/.librewolf/…=) |
-| =user.js=       | in the profile dir                                 | in the profile dir                                                           |
-| =policies.json= | =/etc/firefox/policies/policies.json=              | =/etc/librewolf/policies/policies.json=                                      |
+|                 | Firefox                                             | LibreWolf                                                                      |
+|-----------------+-----------------------------------------------------+--------------------------------------------------------------------------------|
+| Preferences     | =/usr/lib/firefox/firefox.cfg=                       | =~/.config/librewolf/librewolf/librewolf.overrides.cfg= (or =~/.librewolf/=)   |
+| Turned on by    | =/usr/lib/firefox/defaults/pref/autoconfig.js=       | LibreWolf itself                                                               |
+| =policies.json= | =/etc/firefox/policies/policies.json=               | =/etc/librewolf/policies/policies.json=                                        |
 
-Profile directories are named =<random salt>.<profile name>=. The salt
-is random per install, so the tangle targets find it with a wildcard.
-=profiles.ini= and =installs.ini= next to the profiles show which one a
-browser actually uses. Current LibreWolf uses =default-release=, like
-Firefox. Older builds used =default-default=, so the target tries both.
+=/opt/<browser>= replaces =/usr/lib/<browser>= for the AUR =-bin=
+packages. [[*TANGLE TARGETS][Tangle Targets]] explains how LibreWolf's
+config dir is chosen.
 
 *Policy file precedence:* on Linux, Firefox checks
 =/etc/<app>/policies/policies.json= first. If that file exists, the
@@ -91,15 +88,18 @@ repeats LibreWolf's protections. The =/etc/librewolf= path follows
 from the same Firefox code (=/etc/= + app name). Confirm it on first
 run in =about:policies=.
 
-*** How user.js Behaves
+*** How The Preferences Behave
 
-- Applied on *every* start and copied into =prefs.js=. Changes made in
-  =about:config= or Settings are reset on the next start if =user.js= sets
-  them.
+- Applied on *every* start, to every profile, and copied into =prefs.js=.
+  Changes made in =about:config= or Settings are reset on the next start
+  if the file sets them.
 - *Removing a line does not undo it.* The old value stays in =prefs.js=.
   Also reset it in =about:config= (right-hand reset arrow).
 - Never edit =prefs.js=. The browser overwrites it on exit.
 - Tangle with the browser *closed*, or restart it afterwards.
+- A syntax error in =firefox.cfg= stops Firefox from starting (it shows
+  "Failed to read the configuration file"). Only =user_pref= lines belong
+  in the =js= blocks.
 
 ** PRIVACY & TRACKING PROTECTION
 
@@ -565,7 +565,7 @@ the same.
 The toolbar layout (=browser.uiCustomization.state=) is Firefox's layout
 from before it moved off Sync, without the buttons for features this
 file turns off (Sync, Mozilla account, IP Protection, AI window and
-smart tab groups, Privacy Badger). Like everything in =user.js=, it is
+smart tab groups, Privacy Badger). Like every pref here, it is
 reset on every start. *Change the toolbar here, not with Customize
 Toolbar.* The value is the one =prefs.js= stores after customizing.
 
@@ -723,7 +723,7 @@ user_pref("media.hardware-video-decoding.force-enabled", true);
 
 ** POLICIES.JSON
 
-Policies cover what =user.js= can't: installing and removing add-ons,
+Policies cover what prefs can't: installing and removing add-ons,
 configuring uBlock Origin, the default search engine, and kill switches
 that also hide the related UI. JSON has no comments, so here is what
 each part does:
@@ -876,40 +876,87 @@ each part does:
 
 ** TANGLE TARGETS
 
-*** user.js
+Nothing here depends on a browser profile. The preferences are tangled to
+a startup config file that each browser reads for *every* profile,
+including ones created later:
 
-#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (let ((p (car (append (file-expand-wildcards "~/.config/mozilla/firefox/*.default-release") (file-expand-wildcards "~/.mozilla/firefox/*.default-release"))))) (if p (expand-file-name "user.js" p) "no"))
-// Firefox user.js: tangled from ~/etc/browsers.org. Do not edit by hand.
+| Browser   | Preferences file                                  | How the browser finds it                                     |
+|-----------+---------------------------------------------------+--------------------------------------------------------------|
+| Firefox   | =<install dir>/firefox.cfg= (root)                | Autoconfig, enabled by =<install dir>/defaults/pref/autoconfig.js= |
+| LibreWolf | =librewolf.overrides.cfg= in LibreWolf's config dir | Loaded by LibreWolf after its own =librewolf.cfg=             |
+
+So a fresh machine needs no first launch before tangling. Tangle, then
+start the browser, and the very first profile it creates is already
+configured. If a profile is ever recreated, or a second one is added,
+it is configured too.
+
+The targets only depend on where the browser is installed:
+
+- The install dir is =/usr/lib/<browser>= (pacman) or =/opt/<browser>= (the
+  AUR =-bin= packages). If neither exists, that browser's files are
+  skipped.
+- LibreWolf's config dir is the one LibreWolf itself picks: the legacy
+  =~/.librewolf= if it holds a =profiles.ini=, otherwise
+  =$XDG_CONFIG_HOME/librewolf/librewolf= (by default
+  =~/.config/librewolf/librewolf=). An empty =~/.librewolf= doesn't count.
+  That was checked by running LibreWolf 161 against fresh home
+  directories.
+
+The files added to =/usr/lib/firefox= aren't owned by the =firefox=
+package, so pacman leaves them alone on upgrades.
+
+Both files use autoconfig's =pref()=, which works like =user.js=: it is
+applied on every start, after =user.js= and =prefs.js=, and it resets
+anything changed in =about:config= or Settings. The =user_pref= lines in
+this file are passed through a one-line =user_pref= function at the top of
+each file.
+
+*** Preferences
+
+#+BEGIN_SRC js :noweb-ref none :tangle (let ((d (seq-find #'file-directory-p '("/usr/lib/firefox" "/opt/firefox")))) (if d (concat "/sudo::" d "/defaults/pref/autoconfig.js") "no"))
+// Firefox autoconfig: tangled from ~/etc/browsers.org. Do not edit by hand.
+pref("general.config.filename", "firefox.cfg");
+pref("general.config.obscure_value", 0);
+#+END_SRC
+
+#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (let ((d (seq-find #'file-directory-p '("/usr/lib/firefox" "/opt/firefox")))) (if d (concat "/sudo::" d "/firefox.cfg") "no"))
+// Firefox config: tangled from ~/etc/browsers.org. Do not edit by hand.
+function user_pref(name, value) { pref(name, value); }
 <<user-js>>
 #+END_SRC
 
-#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (let ((p (car (append (file-expand-wildcards "~/.config/librewolf/librewolf/*.default-release") (file-expand-wildcards "~/.config/librewolf/librewolf/*.default-default") (file-expand-wildcards "~/.librewolf/*.default-release") (file-expand-wildcards "~/.librewolf/*.default-default"))))) (if p (expand-file-name "user.js" p) "no"))
-// LibreWolf user.js: tangled from ~/etc/browsers.org. Do not edit by hand.
+#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (if (seq-find #'file-directory-p '("/usr/lib/librewolf" "/opt/librewolf")) (if (file-exists-p "~/.librewolf/profiles.ini") "~/.librewolf/librewolf.overrides.cfg" (let ((x (getenv "XDG_CONFIG_HOME"))) (expand-file-name "librewolf/librewolf/librewolf.overrides.cfg" (if (and x (not (equal x ""))) x "~/.config")))) "no")
+// LibreWolf overrides: tangled from ~/etc/browsers.org. Do not edit by hand.
+function user_pref(name, value) { pref(name, value); }
 <<user-js>>
 #+END_SRC
+
+LibreWolf's own =librewolf.cfg= sets a few prefs with =pref()= rather
+than =defaultPref()=. Those beat =user.js=, but not the overrides file,
+which LibreWolf reads afterwards. That is how captive-portal detection
+(which LibreWolf turns off) is switched back on.
 
 *** policies.json
 
-#+BEGIN_SRC json :noweb yes :tangle (if (file-directory-p "/usr/lib/firefox") "/sudo::/etc/firefox/policies/policies.json" "no")
+#+BEGIN_SRC json :noweb yes :tangle (if (seq-find #'file-directory-p '("/usr/lib/firefox" "/opt/firefox")) "/sudo::/etc/firefox/policies/policies.json" "no")
 <<policies-json>>
 #+END_SRC
 
-#+BEGIN_SRC json :noweb yes :tangle (if (file-directory-p "/usr/lib/librewolf") "/sudo::/etc/librewolf/policies/policies.json" "no")
+#+BEGIN_SRC json :noweb yes :tangle (if (seq-find #'file-directory-p '("/usr/lib/librewolf" "/opt/librewolf")) "/sudo::/etc/librewolf/policies/policies.json" "no")
 <<policies-json>>
 #+END_SRC
 
-*** librewolf.overrides.cfg
+*** Moving From user.js
 
-=librewolf.cfg= sets a few prefs with =pref()= rather than
-=defaultPref()=. Those are applied *after* =user.js=, so =user.js= can't
-change them. LibreWolf reads this overrides file after its own config,
-so it can. The only conflict is captive-portal detection, which
-LibreWolf turns off.
+Earlier versions of this file wrote a =user.js= into one profile per
+browser. A leftover =user.js= still works, but it would keep setting any
+pref later removed from here. Delete it once:
 
-#+BEGIN_SRC js :noweb-ref none :tangle (cond ((file-directory-p "~/.config/librewolf/librewolf") "~/.config/librewolf/librewolf/librewolf.overrides.cfg") ((file-directory-p "~/.librewolf") "~/.librewolf/librewolf.overrides.cfg") (t "no"))
-// LibreWolf overrides: tangled from ~/etc/browsers.org. Do not edit by hand.
-pref("network.captive-portal-service.enabled", true);
-pref("captivedetect.canonicalURL", "http://detectportal.firefox.com/canonical.html");
+#+BEGIN_SRC bash :tangle no
+grep -l 'tangled from ~/etc/browsers.org' \
+  ~/.config/mozilla/firefox/*/user.js ~/.mozilla/firefox/*/user.js \
+  ~/.config/librewolf/librewolf/*/user.js ~/.librewolf/*/user.js 2>/dev/null |
+  xargs -r rm -v
 #+END_SRC
 
 ** LEAVING FIREFOX SYNC
@@ -941,23 +988,21 @@ Before tangling:
 
 *** Switching To LibreWolf
 
-1. =yay -S librewolf-bin= (or build =librewolf= from the AUR).
-2. Launch it once, so it creates its profile, and quit.
-3. Re-tangle this file. The LibreWolf targets now resolve. Both the
-   =user.js= and the =policies.json= targets are skipped while LibreWolf
-   isn't installed, so a tangle from before step 1 wrote nothing for it.
-4. In LibreWolf, Settings → /Import Browser Data/ → Firefox imports
+1. =sudo pacman -S librewolf= (or =librewolf-bin= from the AUR).
+2. Re-tangle this file. LibreWolf's targets are skipped while it isn't
+   installed, so a tangle from before step 1 wrote nothing for it. There
+   is no need to launch it first.
+3. In LibreWolf, Settings → /Import Browser Data/ → Firefox imports
    bookmarks and history. Alternatively, restore the bookmark backup.
-5. Check =about:policies=. If it shows no policies, the =/etc/librewolf=
+4. Check =about:policies=. If it shows no policies, the =/etc/librewolf=
    path is wrong for that build. Check where the package keeps its
    =distribution/policies.json= and tangle there instead.
 
-Most of =librewolf.cfg= uses =defaultPref=, which =user.js= overrides.
-The prefs it locks with =lockPref= are all telemetry and promo switches,
-and they match the values here. The few it sets with =pref()= win over
-=user.js=, and the one that conflicts is fixed in
-[[*librewolf.overrides.cfg][librewolf.overrides.cfg]]. So with everything
-tangled, the two browsers behave the same.
+Most of =librewolf.cfg= uses =defaultPref=, which the overrides file
+replaces. The prefs it locks with =lockPref= are all telemetry and promo
+switches, and they match the values here. The few it sets with =pref()=
+are also replaced, because LibreWolf reads the overrides file afterwards.
+So with everything tangled, the two browsers behave the same.
 
 *Deliberate differences from LibreWolf's defaults* (applied to both
 browsers):
@@ -973,17 +1018,18 @@ browsers):
 ** VERIFY
 
 #+BEGIN_SRC bash :tangle no
-# Which user.js files exist?
-ls ~/.config/mozilla/firefox/*.default-release/user.js \
-   ~/.config/librewolf/librewolf/*.default-release/user.js 2>/dev/null
+# Are the preference files in place?
+ls -l /usr/lib/firefox/firefox.cfg /usr/lib/firefox/defaults/pref/autoconfig.js \
+   ~/.config/librewolf/librewolf/librewolf.overrides.cfg \
+   ~/.librewolf/librewolf.overrides.cfg 2>/dev/null
 # Is the policy JSON valid?
 for f in /etc/{firefox,librewolf}/policies/policies.json; do
   python3 -m json.tool "$f" >/dev/null && echo "ok $f"
 done
 # After restarting, spot-check prefs were applied:
 grep -E 'verticalTabs|sortByRecentlyUsed|resistFingerprinting"|trr.mode' \
-  ~/.config/mozilla/firefox/*.default-release/prefs.js \
-  ~/.config/librewolf/librewolf/*.default-release/prefs.js
+  ~/.config/mozilla/firefox/*/prefs.js ~/.mozilla/firefox/*/prefs.js \
+  ~/.config/librewolf/librewolf/*/prefs.js ~/.librewolf/*/prefs.js 2>/dev/null
 #+END_SRC
 
 In the browser:
@@ -993,7 +1039,7 @@ In the browser:
 - =about:addons=: uBlock Origin and Bitwarden are locked, Privacy Badger
   is gone, and Purple is active.
 - =about:telemetry=: shows upload disabled.
-- =about:config=: prefs from =user.js= appear in bold.
+- =about:config=: the prefs set here appear in bold.
 - =about:networking#dns=: the /TRR/ column is =true= for looked-up
   hosts, so DoH is in use.
 
@@ -1006,11 +1052,11 @@ policies* (JSON files in =/etc/chromium/policies/=) and a few
 command-line *flags*. Arch's =chromium= launcher reads the flags from
 =~/.config/chromium-flags.conf=. The Firefox split maps across like this:
 
-| Firefox                      | Chromium                         | Can the user change it?          |
-|------------------------------+----------------------------------+----------------------------------|
-| =policies.json=              | =policies/managed/*.json=        | No, locked (greyed out in Settings) |
-| =user.js= (reset each start) | =policies/recommended/*.json=    | Yes. It's a default the user can override |
-| (prefs with no policy)       | =~/.config/chromium-flags.conf=  | Edit the file                    |
+| Firefox                        | Chromium                        | Can the user change it?                   |
+|--------------------------------+---------------------------------+-------------------------------------------|
+| =policies.json=                | =policies/managed/*.json=       | No, locked (greyed out in Settings)       |
+| Preferences (reset each start) | =policies/recommended/*.json=   | Yes. It's a default the user can override |
+| (prefs with no policy)         | =~/.config/chromium-flags.conf= | Edit the file                             |
 
 Privacy and security settings go in *managed*, so they can't drift.
 Look, startup and search go in *recommended*, so they stay easy to tweak
@@ -1295,7 +1341,7 @@ settings. Grouped by the matching Firefox section:
 
 ** CHROMIUM RECOMMENDED POLICIES
 
-These are defaults, playing the role of =user.js=. They can be changed
+These are defaults, playing the role of the Firefox preferences. They can be changed
 in Settings:
 
 - Restore the last session on start (=RestoreOnStartup= 1).
@@ -1348,7 +1394,7 @@ Two more flags cover what Firefox already does:
     on-device prediction models downloaded from Google, kept in RAM and
     run on every page.
 
-#+BEGIN_SRC conf :tangle (if (file-directory-p "/usr/lib/chromium") "~/.config/chromium-flags.conf" "no")
+#+BEGIN_SRC conf :tangle (if (file-directory-p "/usr/lib/chromium") (let ((x (getenv "XDG_CONFIG_HOME"))) (expand-file-name "chromium-flags.conf" (if (and x (not (equal x ""))) x "~/.config"))) "no")
 # Chromium flags: tangled from ~/etc/browsers.org. Do not edit by hand.
 # Dark UI and prefers-color-scheme: dark for websites
 --force-dark-mode
