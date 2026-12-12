@@ -110,13 +110,16 @@ With these settings, earlyoom:
 
 - triggers when available RAM drops below 5% *and* free swap drops below
   10%
-- prefers Firefox content processes, so one tab crashes and can be
-  reloaded
+- prefers Firefox/LibreWolf content processes and Chromium, so one tab
+  crashes and can be reloaded. Every Chromium process is called
+  =chromium=, the main browser process included, but Chromium gives its
+  tab (renderer) processes an =oom_score_adj= of 300 and the browser
+  process 0, so a tab is picked first
 - avoids the compositor, Emacs, audio and networking
 - sends a desktop notification (=-n=)
 
 #+BEGIN_SRC sh :tangle /sudo::/etc/default/earlyoom
-EARLYOOM_ARGS="-m 5 -s 10 -r 0 --prefer '^(Isolated Web Co|Web Content)$' --avoid '^(niri|moonchild|emacs|tmux|foot|pipewire|wireplumber|systemd|iwd)$' -n"
+EARLYOOM_ARGS="-m 5 -s 10 -r 0 --prefer '^(Isolated Web Co|Web Content|chromium)$' --avoid '^(niri|moonchild|emacs|tmux|foot|pipewire|wireplumber|systemd|iwd)$' -n"
 #+END_SRC
 
 #+BEGIN_SRC bash :tangle no

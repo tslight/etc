@@ -16,17 +16,22 @@ no browser sync. All browsers follow the same policy:
 
 - Strict tracking and third-party cookie blocking, and HTTPS-only.
 - No WebRTC IP leaks and no speculative connections.
+- DNS over HTTPS (Quad9), and uBO's malware lists in place of Google
+  Safe Browsing. Firefox and LibreWolf also get LibreWolf's TLS
+  hardening.
+- Autoplay blocked. In Firefox and LibreWolf, video is also steered to
+  H.264, the only codec the Haswell GPU decodes.
 - Telemetry, studies, AI features, sponsored content and vendor accounts
   all off.
 - Bitwarden for passwords, and uBlock Origin (or uBO Lite) for blocking.
 - DuckDuckGo for search.
 - Session restore, dark mode, and memory saving for the 4GB MacBook Air.
 
-| Browser   | Section             | Produces                                                |
-|-----------+---------------------+---------------------------------------------------------|
-| Firefox   | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =user.js= + =/etc/firefox/policies/policies.json=       |
-| LibreWolf | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =user.js= + =/etc/librewolf/policies/policies.json=     |
-| Chromium  | [[*CHROMIUM][Chromium]]            | =/etc/chromium/policies/{managed,recommended}/= + flags |
+| Browser   | Section                                       | Produces                                                                        |
+|-----------+-----------------------------------------------+---------------------------------------------------------------------------------|
+| Firefox   | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =user.js= + =/etc/firefox/policies/policies.json=                               |
+| LibreWolf | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =user.js= + =/etc/librewolf/policies/policies.json= + =librewolf.overrides.cfg= |
+| Chromium  | [[*CHROMIUM][Chromium]]                       | =/etc/chromium/policies/{managed,recommended}/= + flags                         |
 
 Each target is only tangled if its browser is installed (and, for
 =user.js=, if its profile exists). Tangle the whole file with
@@ -65,14 +70,15 @@ LibreWolf:
 
 |                 | Firefox                                            | LibreWolf                                                                    |
 |-----------------+----------------------------------------------------+------------------------------------------------------------------------------|
-| Profile dir     | =~/.config/mozilla/firefox/<salt>.default-release= | =~/.config/librewolf/librewolf/<salt>.default-default= (or =~/.librewolf/…=) |
+| Profile dir     | =~/.config/mozilla/firefox/<salt>.default-release= | =~/.config/librewolf/librewolf/<salt>.default-release= (or =~/.librewolf/…=) |
 | =user.js=       | in the profile dir                                 | in the profile dir                                                           |
 | =policies.json= | =/etc/firefox/policies/policies.json=              | =/etc/librewolf/policies/policies.json=                                      |
 
 Profile directories are named =<random salt>.<profile name>=. The salt
 is random per install, so the tangle targets find it with a wildcard.
 =profiles.ini= and =installs.ini= next to the profiles show which one a
-browser actually uses.
+browser actually uses. Current LibreWolf uses =default-release=, like
+Firefox. Older builds used =default-default=, so the target tries both.
 
 *Policy file precedence:* on Linux, Firefox checks
 =/etc/<app>/policies/policies.json= first. If that file exists, the
@@ -102,17 +108,38 @@ Strict already includes Firefox's fingerprinting protection, which blocks
 known fingerprinting scripts. Firefox derives the individual
 =privacy.trackingprotection.*= prefs from the category.
 
+Tracking parameters (=fbclid=, =gclid=, =utm_*= and so on) are stripped
+from URLs by uBO's /URL Tracking Protection/ list. The built-in query
+stripping list below, taken from LibreWolf, is a second layer that also
+works in private windows and before uBO has loaded.
+
 #+BEGIN_SRC js
 // --- Privacy & tracking protection ---
 // Enhanced Tracking Protection: Strict
 user_pref("browser.contentblocking.category", "strict");
 // Don't relax Strict mode with the "convenience" allow-list
 user_pref("privacy.trackingprotection.allow_list.convenience.enabled", false);
-// Global Privacy Control header ("do not sell or share")
+// Global Privacy Control header ("do not sell or share"), private windows too
 user_pref("privacy.globalprivacycontrol.enabled", true);
-// HTTPS-Only mode in all windows, without leaking an http:// probe
+user_pref("privacy.globalprivacycontrol.pbmode.enabled", true);
+// Partitioned (CHIPS) cookies even for sites that didn't opt in
+user_pref("network.cookie.cookieBehavior.optInPartitioning", true);
+user_pref("network.cookie.cookieBehavior.optInPartitioning.pbmode", true);
+// Stop extensions' content scripts being used as a cross-site tracking channel
+user_pref("privacy.antitracking.isolateContentScriptResources", true);
+// HTTPS-Only mode in all windows, local addresses included, without an http:// probe
 user_pref("dom.security.https_only_mode", true);
+user_pref("dom.security.https_only_mode.upgrade_local", true);
 user_pref("dom.security.https_only_mode_send_http_background_request", false);
+// Container tabs, to keep logins for different sites apart
+user_pref("privacy.userContext.enabled", true);
+user_pref("privacy.userContext.ui.enabled", true);
+user_pref("privacy.containers.switchDuringNavigation.enabled", true);
+// Strip tracking parameters from URLs (LibreWolf's copy of Brave's list)
+user_pref("privacy.query_stripping.strip_list", "__hsfp __hssc __hstc __s _bhlid _branch_match_id _branch_referrer _gl _hsenc _openstat at_recipient_id at_recipient_list bbeml bsft_clkid bsft_uid dclid et_rid fb_action_ids fb_comment_id gbraid fbclid gclid guce_referrer guce_referrer_sig hsCtaTracking irclickid mc_eid ml_subscriber ml_subscriber_hash msclkid mtm_cid oft_c oft_ck oft_d oft_id oft_ids oft_k oft_lk oft_sk oly_anon_id oly_enc_id pk_cid rb_clickid s_cid sc_customer sc_eh sc_uid sfmc_activityid sfmc_id sms_click sms_source sms_uph srsltid ss_email_id syclid ttclid twclid unicorn_click_id vero_conv vero_id vgo_ee wbraid wickedid yclid ymclid ysclid");
+user_pref("privacy.query_stripping.allow_list", "urldefense.com");
+// Private windows never write media to disk
+user_pref("browser.privatebrowsing.forceMediaMemoryCache", true);
 #+END_SRC
 
 ** NETWORK LEAKS
@@ -122,23 +149,193 @@ visited and from leaking your local IP addresses. It also trims what the
 Referer header gives away, and shows look-alike (IDN) domains as
 punycode to expose phishing.
 
+It also cuts the background connections that serve no purpose here:
+connectivity checks, region lookups, CSP violation reports and
+=navigator.sendBeacon= (used almost only for analytics). Network
+geolocation uses BeaconDB instead of Google, and never asks GeoClue.
+
+Captive-portal detection stays *on*. With HTTPS-Only and strict DoH
+(below), hotel and café login pages can't be reached without it.
+
 #+BEGIN_SRC js
 // --- Network leaks ---
-// No DNS prefetching, link prefetching or speculative connections
+// No DNS prefetching, link prefetching, early-hint preconnects or speculative connections
 user_pref("network.dns.disablePrefetch", true);
+user_pref("network.dns.disablePrefetchFromHTTPS", true);
 user_pref("network.prefetch-next", false);
 user_pref("network.http.speculative-parallel-limit", 0);
+user_pref("network.early-hints.preconnect.max_connections", 0);
 user_pref("browser.urlbar.speculativeConnect.enabled", false);
 user_pref("browser.places.speculativeConnect.enabled", false);
 // WebRTC: don't expose local/VPN-bypassing IP addresses
 user_pref("media.peerconnection.ice.default_address_only", true);
 user_pref("media.peerconnection.ice.proxy_only_if_behind_proxy", true);
+// When a proxy is set, resolve DNS through it and never bypass it via UNC paths
+user_pref("network.proxy.socks_remote_dns", true);
+user_pref("network.file.disable_unc_paths", true);
 // Cross-origin Referer: send scheme+host+port only
 user_pref("network.http.referer.XOriginTrimmingPolicy", 2);
 // Show internationalised domains as punycode (anti-phishing)
 user_pref("network.IDN_show_punycode", true);
-// Safe Browsing: keep the local lists, don't send download metadata to Google
+// No HTTP login dialogs from cross-site images/scripts (a phishing trick)
+user_pref("network.auth.subresource-http-auth-allow", 1);
+// Ask before following a redirect that would re-send form data
+user_pref("network.http.prompt-temp-redirect", true);
+// Middle-click on the new-tab button never searches the clipboard
+user_pref("browser.tabs.searchclipboardfor.middleclick", false);
+// No beacons, CSP reports, connectivity pings or region lookups
+user_pref("beacon.enabled", false);
+user_pref("security.csp.reporting.enabled", false);
+user_pref("network.connectivity-service.enabled", false);
+user_pref("browser.region.network.url", "");
+user_pref("browser.region.update.enabled", false);
+// Captive-portal detection on (LibreWolf turns it off)
+user_pref("network.captive-portal-service.enabled", true);
+user_pref("captivedetect.canonicalURL", "http://detectportal.firefox.com/canonical.html");
+// Geolocation: BeaconDB instead of Google, and not via the OS
+user_pref("geo.provider.network.url", "https://api.beacondb.net/v1/geolocate");
+user_pref("geo.provider.use_geoclue", false);
+#+END_SRC
+
+** DNS OVER HTTPS
+
+System DNS goes in plain text to the router. Here the browsers send DNS
+over HTTPS to Quad9 (the same resolver systemd-resolved falls back to),
+using the non-filtering endpoint. Mode 3 never falls back to plain DNS,
+so the ISP and the local network see no hostnames. DoH also turns on
+Encrypted Client Hello, which hides the site name in the TLS handshake
+from anyone watching the connection.
+
+Hostnames that only the router knows (=*.lan=, =*.home=) won't resolve in
+the browser. Use the IP address for those, or add the domain to
+=network.trr.excluded-domains=.
+
+#+BEGIN_SRC js
+// --- DNS over HTTPS ---
+// 3 = DoH only, no fallback to system DNS
+user_pref("network.trr.mode", 3);
+user_pref("network.trr.uri", "https://dns10.quad9.net/dns-query");
+user_pref("network.trr.custom_uri", "https://dns10.quad9.net/dns-query");
+user_pref("network.dns.echconfig.enabled", true);
+#+END_SRC
+
+If DoH ever stops a network from working (a corporate network that
+blocks Quad9, say), mode 2 tries DoH first and falls back to system DNS.
+That fallback can be silent, so it is opt-in:
+
+#+BEGIN_SRC js :noweb-ref none
+user_pref("network.trr.mode", 2);
+#+END_SRC
+
+** TLS & CERTIFICATES
+
+These come from LibreWolf's hardening:
+
+- Certificate pinning is always enforced, even for roots that were
+  added locally (2). A man-in-the-middle by "security" software then
+  shows an error instead of succeeding silently.
+- Revocation comes from CRLite, a list downloaded with the browser's
+  security data. OCSP is off, so the CA isn't told which site you
+  visit.
+- Only Mozilla's own CA list is trusted, never certificates added to the
+  OS store.
+- TLS 0-RTT is off, because it allows replay attacks.
+- Old servers that don't support safe renegotiation are refused.
+- TLS session tickets aren't saved to disk, so they can't link visits
+  across restarts.
+- Post-quantum key exchange (ML-KEM-1024) and signatures (ML-DSA) are on.
+- The one remaining CBC cipher suite with SHA-1 is off.
+- EU "qualified" website certificates (QWACs), which let governments
+  add their own trusted CAs, are not given special treatment.
+- Login forms on plain-HTTP local addresses get the insecure-password
+  warning as well.
+
+#+BEGIN_SRC js
+// --- TLS & certificates ---
+user_pref("security.cert_pinning.enforcement_level", 2);
+user_pref("security.pki.crlite_mode", 2);
+user_pref("security.OCSP.enabled", 0);
+user_pref("security.enterprise_roots.enabled", false);
+user_pref("security.certerrors.mitm.auto_enable_enterprise_roots", false);
+user_pref("security.tls.enable_0rtt_data", false);
+user_pref("network.http.http3.enable_0rtt", false);
+user_pref("security.ssl.require_safe_negotiation", true);
+user_pref("security.ssl.treat_unsafe_negotiation_as_broken", true);
+user_pref("network.ssl_tokens_cache_persistence", false);
+user_pref("security.tls.enable_mlkem1024", true);
+user_pref("security.tls.enable_mldsa", true);
+user_pref("security.ssl3.ecdhe_ecdsa_aes_256_sha", false);
+user_pref("security.qwacs.enabled", false);
+user_pref("security.insecure_field_warning.ignore_local_ip_address", false);
+// Show the full technical details on certificate and HTTPS-Only error pages
+user_pref("browser.xul.error_pages.expert_bad_cert", true);
+user_pref("dom.security.https_only_mode_error_page_user_suggestions", true);
+#+END_SRC
+
+** SAFE BROWSING
+
+Google Safe Browsing is *off* in both browsers, as in LibreWolf. LibreWolf
+is built without Google's API key and doesn't download the lists, so it
+can't run Safe Browsing anyway. Turning it off in Firefox as well keeps
+the two browsers the same, and stops the regular list downloads and
+hash lookups to Google.
+
+uBlock Origin covers the same ground with lists that never contact
+Google: /uBlock filters – Badware risks/, /Online Malicious URL Blocklist/
+(URLhaus) and /Phishing URL Blocklist/ (see [[*POLICIES.JSON][policies.json]]).
+
+#+BEGIN_SRC js
+// --- Safe Browsing (replaced by uBO's badware, malware and phishing lists) ---
+user_pref("browser.safebrowsing.malware.enabled", false);
+user_pref("browser.safebrowsing.phishing.enabled", false);
+user_pref("browser.safebrowsing.blockedURIs.enabled", false);
+user_pref("browser.safebrowsing.downloads.enabled", false);
 user_pref("browser.safebrowsing.downloads.remote.enabled", false);
+#+END_SRC
+
+** ATTACK SURFACE
+
+These turn off features that are rarely needed and that have been
+security or fingerprinting risks:
+
+- WebGPU: direct GPU access from web pages.
+- Web Serial: access to serial devices. Chromium has this blocked too
+  (see [[*CHROMIUM MANAGED POLICIES][Chromium managed policies]]).
+- JavaScript inside PDFs. PDFs still display and forms still work.
+- Add-ons installed system-wide by other programs. Only add-ons in the
+  profile (5 = profile + application) are loaded, so policy-installed
+  ones still work.
+- Mozilla's built-in permission grants for its own sites.
+- Motion and orientation sensors, which Chromium also blocks.
+- Pages moving or resizing the window, and pop-ups opening as separate
+  windows (they open as tabs).
+
+These keep Firefox's protections that LibreWolf relaxes:
+
+- Add-ons can't run on addons.mozilla.org and Mozilla's account pages,
+  so a compromised add-on can't install others or take over the
+  account. LibreWolf clears this list.
+- Add-ons downloaded from other sites ask for confirmation first.
+
+Downloads always ask where to save, as in LibreWolf, so nothing lands in
+=~/Downloads= without a click.
+
+WebGL stays on, as it is in both browsers by default. It is needed by
+maps and many other sites.
+
+#+BEGIN_SRC js
+// --- Attack surface ---
+user_pref("dom.webgpu.enabled", false);
+user_pref("dom.webserial.enabled", false);
+user_pref("pdfjs.enableScripting", false);
+user_pref("extensions.enabledScopes", 5);
+user_pref("permissions.manager.defaultsUrl", "");
+user_pref("device.sensors.enabled", false);
+user_pref("dom.disable_window_move_resize", true);
+user_pref("browser.link.open_newwindow.restriction", 0);
+user_pref("extensions.webextensions.restrictedDomains", "accounts-static.cdn.mozilla.net,accounts.firefox.com,addons.cdn.mozilla.net,addons.mozilla.org,api.accounts.firefox.com,content.cdn.mozilla.net,discovery.addons.mozilla.org,oauth.accounts.firefox.com,profile.accounts.firefox.com,support.mozilla.org,sync.services.mozilla.com");
+user_pref("extensions.postDownloadThirdPartyPrompt", true);
+user_pref("browser.download.useDownloadDir", false);
 #+END_SRC
 
 ** TELEMETRY, STUDIES & CRASH REPORTS
@@ -171,6 +368,10 @@ user_pref("app.normandy.api_url", "");
 user_pref("breakpad.reportURL", "");
 user_pref("browser.tabs.crashReporting.sendReport", false);
 user_pref("browser.crashReports.unsubmittedCheck.autoSubmit2", false);
+user_pref("browser.crashReports.onDemand", false);
+// --- Remote rollouts & referral programmes ---
+user_pref("nimbus.rollouts.enabled", false);
+user_pref("browser.referrals.enabled", false);
 #+END_SRC
 
 ** AI FEATURES
@@ -180,14 +381,29 @@ stay available, because they run entirely on-device and send nothing
 anywhere. The prefs below repeat that, and also turn off the specific
 features.
 
+=browser.ml.enable= turns off the general machine-learning engine, so its
+=inference= process never starts and history is never indexed with
+embeddings. That saves RAM and CPU. Translations use a separate engine
+(=TranslationsEngine=) and keep working.
+
 #+BEGIN_SRC js
 // --- AI ---
 user_pref("browser.ai.control.default", "blocked");
 user_pref("browser.ai.control.translations", "available");
+user_pref("browser.ml.enable", false);
 user_pref("browser.ml.chat.enabled", false);
+user_pref("browser.ml.chat.menu", false);
 user_pref("browser.ml.linkPreview.enabled", false);
 user_pref("browser.tabs.groups.smart.enabled", false);
 user_pref("extensions.ml.enabled", false);
+user_pref("extensions.formautofill.useml", false);
+user_pref("browser.smartwindow.autoTabGrouping.preloadModels", false);
+user_pref("browser.smartwindow.smartformfill.enabled", false);
+user_pref("browser.smartwindow.aitab.enabled", false);
+user_pref("browser.smartwindow.location.enabled", false);
+user_pref("browser.smartwindow.searchTheWebFast", false);
+// Speech recognition sends audio to a cloud service
+user_pref("media.webspeech.recognition.enable", false);
 #+END_SRC
 
 ** ADS, SUGGESTIONS & PROMOS
@@ -202,15 +418,31 @@ user_pref("browser.urlbar.quicksuggest.enabled", false);
 user_pref("browser.urlbar.quicksuggest.online.enabled", false);
 user_pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
 user_pref("browser.urlbar.suggest.quicksuggest.nonsponsored", false);
+user_pref("browser.urlbar.suggest.quicksuggest.all", false);
+user_pref("browser.urlbar.quicksuggest.mlEnabled", false);
 user_pref("browser.urlbar.trending.featureGate", false);
 user_pref("browser.urlbar.addons.featureGate", false);
+user_pref("browser.urlbar.weather.featureGate", false);
+user_pref("browser.urlbar.mdn.featureGate", false);
+user_pref("browser.urlbar.yelp.featureGate", false);
+user_pref("browser.urlbar.importantDates.featureGate", false);
+user_pref("browser.urlbar.market.featureGate", false);
+user_pref("browser.urlbar.suggest.realtimeOptIn", false);
+user_pref("browser.urlbar.suggest.sports", false);
+user_pref("browser.urlbar.suggest.temporal", false);
+user_pref("browser.urlbar.trustPanel.breachAlerts", false);
+user_pref("browser.highlightToSearch.enabled", false);
+user_pref("browser.search.update", false);
 user_pref("browser.search.suggest.enabled", false);
 user_pref("browser.urlbar.suggest.searches", false);
 user_pref("browser.topsites.contile.enabled", false);
 user_pref("browser.discovery.enabled", false);
 user_pref("extensions.htmlaboutaddons.recommendations.enabled", false);
+user_pref("extensions.getAddons.showPane", false);
 user_pref("browser.vpn_promo.enabled", false);
 user_pref("browser.promo.pin.enabled", false);
+user_pref("browser.promo.relay.enabled", false);
+user_pref("browser.contentblocking.report.lockwise.enabled", false);
 user_pref("browser.preferences.moreFromMozilla", false);
 user_pref("browser.uitour.enabled", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
@@ -224,16 +456,27 @@ with them Sync) are off. This also takes out the built-in /IP
 Protection/ VPN, which needs a Mozilla account.
 
 DRM (Widevine) stays *on* for streaming services. LibreWolf turns it off
-by default, so this is a deliberate difference.
+by default, so this is a deliberate difference. LibreWolf also stops the
+plugin manager from downloading Widevine at all, so that is switched back
+on here, or DRM would be enabled with nothing to run it. The OpenH264
+plugin stays off in both. It is only used for H.264 in WebRTC calls,
+which then fall back to VP8.
 
 #+BEGIN_SRC js
 // --- Accounts, passwords, forms & DRM ---
 user_pref("identity.fxaccounts.enabled", false);
 user_pref("signon.rememberSignons", false);
+user_pref("signon.autofillForms", false);
+user_pref("signon.firefoxRelay.feature", "disabled");
 user_pref("browser.formfill.enable", false);
 user_pref("extensions.formautofill.addresses.enabled", false);
 user_pref("extensions.formautofill.creditCards.enabled", false);
+user_pref("extensions.formautofill.creditCards.cvv.enabled", false);
+user_pref("extensions.formautofill.passports.enabled", false);
 user_pref("media.eme.enabled", true);
+user_pref("media.gmp-manager.updateEnabled", true);
+user_pref("media.gmp-widevinecdm.enabled", true);
+user_pref("media.gmp-gmpopenh264.enabled", false);
 #+END_SRC
 
 ** SHUTDOWN CLEANING
@@ -255,6 +498,11 @@ user_pref("privacy.clearOnShutdown_v2.cookiesAndStorage", false);
 user_pref("privacy.clearOnShutdown_v2.browsingHistoryAndDownloads", false);
 user_pref("privacy.clearOnShutdown_v2.historyFormDataAndDownloads", false);
 user_pref("privacy.clearOnShutdown_v2.siteSettings", false);
+// Delete files opened straight from a download ("Open with…") on exit
+user_pref("browser.helperApps.deleteTempFileOnExit", true);
+user_pref("browser.download.start_downloads_in_tmp_dir", true);
+// Don't list downloads in the desktop's "recent files"
+user_pref("browser.download.manager.addToRecentDocs", false);
 #+END_SRC
 
 For a "nothing survives a restart" setup, use this instead (it logs you
@@ -289,12 +537,15 @@ user_pref("privacy.resistFingerprinting.letterboxing", true);
 ** STARTUP & NEW TABS
 
 Restore the previous session on start. The home page and new tabs are
-blank.
+blank. LibreWolf restores tabs but drops session cookies (privacy level
+2), which logs you out of some sites. Level 0 restores them, as Firefox
+does by default.
 
 #+BEGIN_SRC js
 // --- Startup & new tabs ---
 // 3 = restore previous session
 user_pref("browser.startup.page", 3);
+user_pref("browser.sessionstore.privacy_level", 0);
 user_pref("browser.startup.homepage", "chrome://browser/content/blanktab.html");
 user_pref("browser.newtabpage.enabled", false);
 #+END_SRC
@@ -306,12 +557,31 @@ theme for both the browser and web content. The /Purple/ theme add-on is
 installed by policy, and the =ExtensionSettings= policy makes a theme it
 installs the active one.
 
+LibreWolf's defaults differ from Firefox's here: it hides the sidebar
+when it is closed, always shows the bookmarks toolbar and has its own
+toolbar layout. Each of these is set explicitly, so both browsers look
+the same.
+
+The toolbar layout (=browser.uiCustomization.state=) is Firefox's layout
+from before it moved off Sync, without the buttons for features this
+file turns off (Sync, Mozilla account, IP Protection, AI window and
+smart tab groups, Privacy Badger). Like everything in =user.js=, it is
+reset on every start. *Change the toolbar here, not with Customize
+Toolbar.* The value is the one =prefs.js= stores after customizing.
+
 #+BEGIN_SRC js
 // --- Look & feel ---
-// Vertical tabs in the new sidebar
+// Vertical tabs in the new sidebar, always visible
 user_pref("sidebar.revamp", true);
 user_pref("sidebar.verticalTabs", true);
+user_pref("sidebar.visibility", "always-show");
 user_pref("sidebar.main.tools", "opentabs");
+// Bookmarks toolbar only on new tabs
+user_pref("browser.toolbars.bookmarks.visibility", "newtab");
+// Toolbar layout
+user_pref("browser.uiCustomization.state", "{\"placements\":{\"widget-overflow-fixed-list\":[],\"unified-extensions-area\":[],\"nav-bar\":[\"sidebar-button\",\"back-button\",\"forward-button\",\"home-button\",\"stop-reload-button\",\"panic-button\",\"history-panelmenu\",\"screenshot-button\",\"vertical-spacer\",\"urlbar-container\",\"bookmarks-menu-button\",\"developer-button\",\"downloads-button\",\"reset-pbm-toolbar-button\",\"unified-extensions-button\",\"ublock0_raymondhill_net-browser-action\",\"_446900e4-71c2-419f-a6a7-df9c091e268b_-browser-action\",\"alltabs-button\"],\"toolbar-menubar\":[\"menubar-items\"],\"TabsToolbar\":[],\"vertical-tabs\":[\"tabbrowser-tabs\"],\"PersonalToolbar\":[\"personal-bookmarks\"]},\"seen\":[\"reset-pbm-toolbar-button\",\"ai-window-toggle\",\"developer-button\",\"screenshot-button\",\"ipprotection-button\",\"fire-button\",\"jid1-mnnxcxisbpnsxq_jetpack-browser-action\",\"_446900e4-71c2-419f-a6a7-df9c091e268b_-browser-action\",\"ublock0_raymondhill_net-browser-action\",\"smartwindow-group-tabs-button\"],\"dirtyAreaCache\":[\"nav-bar\",\"TabsToolbar\",\"vertical-tabs\",\"PersonalToolbar\",\"unified-extensions-area\",\"toolbar-menubar\"],\"currentVersion\":28,\"newElementCount\":4}");
+// No "fire" (forget) button: the toolbar already has Firefox's equivalent
+user_pref("browser.fireButton.enabled", false);
 // Compact density (1); keep the option visible in Customize Toolbar
 user_pref("browser.compactmode.show", true);
 user_pref("browser.uidensity", 1);
@@ -322,6 +592,12 @@ user_pref("layout.css.prefers-color-scheme.content-override", 0);
 
 ** BEHAVIOUR
 
+Nothing plays by itself (5 = block audio and video), as in LibreWolf.
+A click on the video starts it. This saves CPU, battery and data on
+pages that autoplay muted video in the background. The downloads button
+and password-reveal eye follow LibreWolf's defaults, so both browsers
+behave the same.
+
 #+BEGIN_SRC js
 // --- Behaviour ---
 // Ctrl+Tab cycles tabs in recently-used order
@@ -330,17 +606,43 @@ user_pref("browser.ctrlTab.sortByRecentlyUsed", true);
 user_pref("general.autoScroll", true);
 // Don't warn on Ctrl+Q
 user_pref("browser.warnOnQuitShortcut", false);
+// Block all autoplay
+user_pref("media.autoplay.default", 5);
+// Downloads button always visible, panel not forced open on every download
+user_pref("browser.download.autohideButton", false);
+user_pref("browser.download.alwaysOpenPanel", false);
+// Eye icon to reveal password fields
+user_pref("layout.forms.reveal-password-button.enabled", true);
 #+END_SRC
 
 ** LOW MEMORY (4GB MACHINES)
 
-These come from =arch-low-ram.org=, which explains why each one helps.
-They are harmless on machines with more RAM.
+Tab unloading, one process per site, no back/forward page cache and the
+64MB memory cache cap come from =arch-low-ram.org=, which explains why
+each one helps. Everything here is harmless on machines with more RAM.
+The rest:
+
+- Background tabs are unloaded once less than 10% of RAM is available.
+  On the 4GB Air that is about 400MB, so Firefox frees
+  tabs well before earlyoom (=arch-low-ram.org=) has to kill one.
+- No spare content process is started in advance. Opening a tab is a
+  little slower, but one fewer process sits in RAM.
+- New-tab pages aren't preloaded. New tabs are blank anyway.
+- The accessibility engine never starts. Under GTK, a desktop component
+  that queries accessibility can switch it on, and it then slows down
+  every page. No screen reader is used here. Remove this line if one
+  ever is.
 
 #+BEGIN_SRC js
 // --- Low memory ---
-// Unload background tabs when the system runs low on memory
+// Unload background tabs when the system runs low on memory (<10% available)
 user_pref("browser.tabs.unloadOnLowMemory", true);
+user_pref("browser.low_commit_space_threshold_percent", 10);
+// No preallocated content process, no preloaded new tab
+user_pref("dom.ipc.processPrelaunch.enabled", false);
+user_pref("browser.newtab.preload", false);
+// Keep the accessibility engine off
+user_pref("accessibility.force_disabled", 1);
 // One content process per site instead of several
 user_pref("dom.ipc.processCount.webIsolated", 1);
 // Don't keep rendered back/forward pages in RAM
@@ -363,10 +665,24 @@ is a constant stream of small synced writes, which hurts badly on the
 Air's slow SSD (see section 4.11 of =arch-power-management.org=). Every
 60 seconds still restores almost everything after a crash.
 
+The disk cache is off too, as in LibreWolf. It is wiped on every
+shutdown anyway, so it saves little, and it is a steady source of writes
+and a record of visited sites on disk. The 64MB memory cache (above)
+takes over.
+
+Page-interaction tracking is off as well. It records how long each page
+was viewed and how much was typed into the history database. That is a
+constant stream of writes, and a detailed local record of browsing,
+that nothing here uses. Ordinary history is unaffected.
+
 #+BEGIN_SRC js
 // --- Fewer disk writes ---
 // Save the session every 60 s instead of every 15 s
 user_pref("browser.sessionstore.interval", 60000);
+// Memory cache only
+user_pref("browser.cache.disk.enable", false);
+// Don't record per-page view time and typing
+user_pref("browser.places.interactions.enabled", false);
 #+END_SRC
 
 ** HARDWARE VIDEO DECODE
@@ -377,11 +693,25 @@ MacBook Air this needs =libva-intel-driver= (the =i965= driver, not
 =about:support= → /Media/ → /Codec Support/.
 
 The older =media.ffmpeg.vaapi.enabled= pref no longer exists in Firefox
-162. The current switch is:
+162. The current switch is =media.hardware-video-decoding.enabled=.
+
+Haswell can only decode H.264 in hardware. Sites like YouTube prefer
+AV1, then VP9, and both of those would be decoded on the CPU, which is
+slow and drains the battery. With AV1 off, and VP9 off for adaptive
+streaming (MSE), YouTube serves H.264, which the GPU decodes. This is
+what the /h264ify/ add-on does. YouTube's H.264 streams go up to
+1080p, which is more than the Air's screen.
+
+WebRTC calls also use the hardware H.264 encoder and decoder where
+available.
 
 #+BEGIN_SRC js
 // --- Hardware video decode ---
 user_pref("media.hardware-video-decoding.enabled", true);
+// Make sites pick H.264, the only codec Haswell decodes in hardware
+user_pref("media.av1.enabled", false);
+user_pref("media.mediasource.vp9.enabled", false);
+user_pref("media.webrtc.hw.h264.enabled", true);
 #+END_SRC
 
 If =about:support= reports hardware decoding as blocked for this GPU,
@@ -417,14 +747,15 @@ each part does:
   search suggestions are off. To change it, edit =SearchEngines.Default=
   (e.g. ="Google"=).
 - *Kill switches*: telemetry, studies, remote experiments, Mozilla
-  accounts/Sync, the IP Protection VPN, the password manager, autofill,
-  and all AI features except on-device Translations.
+  accounts/Sync, the IP Protection VPN, the password manager, form
+  history, autofill, and all AI features except on-device Translations.
 - *New tab / home*: blank, with no sponsored tiles, stories, weather or
   Firefox Suggest.
 - *Repeated from LibreWolf's own policies* (see precedence note above):
   HTTPS-Only, local-network access protection, no default bookmarks, no
-  onboarding or Terms-of-Use prompts, and no in-app updates. Both
-  browsers are updated by pacman.
+  onboarding, Terms-of-Use or "what's new" pages, no enterprise content
+  scanning (=ContentAnalysis=), and no in-app updates. Both browsers are
+  updated by pacman.
 
 #+NAME: policies-json
 #+BEGIN_SRC json
@@ -451,8 +782,13 @@ each part does:
     "EncryptedMediaExtensions": {
       "Enabled": true
     },
+    "OverridePostUpdatePage": "",
+    "ContentAnalysis": {
+      "Enabled": false
+    },
     "PasswordManagerEnabled": false,
     "OfferToSaveLogins": false,
+    "DisableFormHistory": true,
     "AutofillAddressEnabled": false,
     "AutofillCreditCardEnabled": false,
     "AIControls": {
@@ -472,6 +808,7 @@ each part does:
     "FirefoxSuggest": {
       "WebSuggestions": false,
       "SponsoredSuggestions": false,
+      "ImproveSuggest": false,
       "OnlineEnabled": false
     },
     "UserMessaging": {
@@ -546,7 +883,7 @@ each part does:
 <<user-js>>
 #+END_SRC
 
-#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (let ((p (car (append (file-expand-wildcards "~/.config/librewolf/librewolf/*.default-default") (file-expand-wildcards "~/.librewolf/*.default-default"))))) (if p (expand-file-name "user.js" p) "no"))
+#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (let ((p (car (append (file-expand-wildcards "~/.config/librewolf/librewolf/*.default-release") (file-expand-wildcards "~/.config/librewolf/librewolf/*.default-default") (file-expand-wildcards "~/.librewolf/*.default-release") (file-expand-wildcards "~/.librewolf/*.default-default"))))) (if p (expand-file-name "user.js" p) "no"))
 // LibreWolf user.js: tangled from ~/etc/browsers.org. Do not edit by hand.
 <<user-js>>
 #+END_SRC
@@ -559,6 +896,20 @@ each part does:
 
 #+BEGIN_SRC json :noweb yes :tangle (if (file-directory-p "/usr/lib/librewolf") "/sudo::/etc/librewolf/policies/policies.json" "no")
 <<policies-json>>
+#+END_SRC
+
+*** librewolf.overrides.cfg
+
+=librewolf.cfg= sets a few prefs with =pref()= rather than
+=defaultPref()=. Those are applied *after* =user.js=, so =user.js= can't
+change them. LibreWolf reads this overrides file after its own config,
+so it can. The only conflict is captive-portal detection, which
+LibreWolf turns off.
+
+#+BEGIN_SRC js :noweb-ref none :tangle (cond ((file-directory-p "~/.config/librewolf/librewolf") "~/.config/librewolf/librewolf/librewolf.overrides.cfg") ((file-directory-p "~/.librewolf") "~/.librewolf/librewolf.overrides.cfg") (t "no"))
+// LibreWolf overrides: tangled from ~/etc/browsers.org. Do not edit by hand.
+pref("network.captive-portal-service.enabled", true);
+pref("captivedetect.canonicalURL", "http://detectportal.firefox.com/canonical.html");
 #+END_SRC
 
 ** LEAVING FIREFOX SYNC
@@ -592,34 +943,47 @@ Before tangling:
 
 1. =yay -S librewolf-bin= (or build =librewolf= from the AUR).
 2. Launch it once, so it creates its profile, and quit.
-3. Re-tangle this file. The LibreWolf targets now resolve.
+3. Re-tangle this file. The LibreWolf targets now resolve. Both the
+   =user.js= and the =policies.json= targets are skipped while LibreWolf
+   isn't installed, so a tangle from before step 1 wrote nothing for it.
 4. In LibreWolf, Settings → /Import Browser Data/ → Firefox imports
    bookmarks and history. Alternatively, restore the bookmark backup.
 5. Check =about:policies=. If it shows no policies, the =/etc/librewolf=
    path is wrong for that build. Check where the package keeps its
    =distribution/policies.json= and tangle there instead.
 
+Most of =librewolf.cfg= uses =defaultPref=, which =user.js= overrides.
+The prefs it locks with =lockPref= are all telemetry and promo switches,
+and they match the values here. The few it sets with =pref()= win over
+=user.js=, and the one that conflicts is fixed in
+[[*librewolf.overrides.cfg][librewolf.overrides.cfg]]. So with everything
+tangled, the two browsers behave the same.
+
 *Deliberate differences from LibreWolf's defaults* (applied to both
 browsers):
 
-- DRM is enabled.
+- DRM is enabled, and Widevine is allowed to download.
 - resistFingerprinting is off, so dark mode and the local timezone work.
-- Cookies and history survive restarts.
-- The search engine is DuckDuckGo (the same as LibreWolf's default).
-
-LibreWolf also disables WebGL by default. That is left alone here, so
-WebGL is on in Firefox and off in LibreWolf.
+- Cookies, history and session cookies survive restarts.
+- DNS over HTTPS is on (LibreWolf ships it off).
+- Captive-portal detection is on.
+- Vertical tabs, compact density, Ctrl+Tab in recently-used order, and
+  Firefox's toolbar layout.
 
 ** VERIFY
 
 #+BEGIN_SRC bash :tangle no
 # Which user.js files exist?
 ls ~/.config/mozilla/firefox/*.default-release/user.js \
-   ~/.config/librewolf/librewolf/*.default-default/user.js 2>/dev/null
+   ~/.config/librewolf/librewolf/*.default-release/user.js 2>/dev/null
 # Is the policy JSON valid?
-python3 -m json.tool /etc/firefox/policies/policies.json >/dev/null && echo ok
+for f in /etc/{firefox,librewolf}/policies/policies.json; do
+  python3 -m json.tool "$f" >/dev/null && echo "ok $f"
+done
 # After restarting, spot-check prefs were applied:
-grep -E 'toolkit.telemetry.enabled|verticalTabs' ~/.config/mozilla/firefox/*.default-release/prefs.js
+grep -E 'verticalTabs|sortByRecentlyUsed|resistFingerprinting"|trr.mode' \
+  ~/.config/mozilla/firefox/*.default-release/prefs.js \
+  ~/.config/librewolf/librewolf/*.default-release/prefs.js
 #+END_SRC
 
 In the browser:
@@ -630,6 +994,8 @@ In the browser:
   is gone, and Purple is active.
 - =about:telemetry=: shows upload disabled.
 - =about:config=: prefs from =user.js= appear in bold.
+- =about:networking#dns=: the /TRR/ column is =true= for looked-up
+  hosts, so DoH is in use.
 
 * CHROMIUM
 
@@ -656,6 +1022,11 @@ The policy files were loaded into a throwaway headless profile, and
 Chromium 159 reports as /Unknown/ were removed. Some policies are
 /Deprecated/ but still applied. They are noted where they appear, and
 can be dropped once Chromium stops recognising them.
+
+Policies and features added later (DoH, geolocation, autoplay, disk
+cache, external extensions, the extra Google services and flags) were
+only checked against the names in the Chromium 159 binary. After
+tangling, confirm in =chrome://policy= that they show as /OK/.
 
 Some policies control Google Chrome-only features (Gemini, Lens, AI
 Mode, Shopping). Chromium accepts them and they are harmless. They are
@@ -685,6 +1056,7 @@ uBOL is configured through the same policy file:
 | On-device translation                         | Chromium's translate sends page text to Google, so it is *off* here.                |
 | Vertical tabs, compact density, Ctrl+Tab MRU  | No policy. Check =chrome://flags= if wanted.                                        |
 | DRM (Widevine)                                | Arch's =chromium= doesn't ship Widevine (=chromium-widevine= in the AUR).           |
+| H.264-only video (AV1 and VP9 off)            | No flag or policy. The /enhanced-h264ify/ extension does it, if wanted.              |
 | Purple theme add-on                           | =BrowserThemeColor= sets a purple colour instead.                                   |
 | One AI kill switch (=AIControls=)             | =GenAiDefaultSettings= is only honoured from cloud management. Each AI feature is switched off individually instead. |
 
@@ -709,6 +1081,10 @@ settings. Grouped by the matching Firefox section:
 - *HTTPS & TLS*: HTTPS-Only mode is forced on, so plain-HTTP sites get a
   warning page you can click through. Encrypted Client Hello is on, so
   the site name isn't visible in the TLS handshake.
+- *DNS over HTTPS*: the same as Firefox. Quad9's non-filtering endpoint,
+  in /secure/ mode, never falls back to plain DNS. Chromium's start-up
+  probes for DNS hijacking (=IntranetRedirectBehavior= 1) are off. They
+  send random lookups that serve no purpose with DoH.
 - *Network leaks*:
   - No network prediction or preloading (=NetworkPredictionOptions= 2 =
     never).
@@ -718,13 +1094,15 @@ settings. Grouped by the matching Firefox section:
   - Cast (=EnableMediaRouter=, access-code casting, toolbar icon) is off.
   - No time queries to Google's servers; systemd-timesyncd keeps the
     clock.
-- *Safe Browsing & downloads*:
-  - /Standard/ protection keeps the local blocklist checks.
-  - /Enhanced/ protection is off, because it sends URLs to Google.
-  - Proxied real-time checks, deep scanning of downloads and surveys are
-    off.
-  - Downloads that Safe Browsing flags as malicious are blocked
-    (=DownloadRestrictions= 4).
+  - Geolocation is blocked. Chromium's location provider sends nearby
+    Wi-Fi networks to Google, and unlike Firefox it can't be pointed
+    elsewhere.
+- *Safe Browsing*: off, the same as Firefox and LibreWolf, so the
+  browser makes no list downloads or hash lookups to Google. uBOL's
+  /Badware risks/ and /Malicious URL Blocklist/ rulesets, which are on by
+  default, block the same kind of sites. Download blocking
+  (=DownloadRestrictions=) relies on Safe Browsing verdicts, so it is
+  gone too.
 - *Telemetry*:
   - Metrics and crash reporting are off.
   - URL-keyed data collection and metrics are off.
@@ -733,6 +1111,8 @@ settings. Grouped by the matching Firefox section:
   - Media recommendations are off.
   - Google's suggestion error pages and its spelling service are off.
     Local spellcheck still works.
+  - Image descriptions for screen readers are off. They send images to
+    Google.
   - Field trials (=ChromeVariations=) are limited to critical security
     fixes.
 - *AI*: every generative AI feature that Chromium 159 has a policy for is
@@ -745,6 +1125,7 @@ settings. Grouped by the matching Firefox section:
   - Built-in AI web APIs
   - Gemini, AI Mode, Lens and the Google side panel
   - the on-device translator web API
+  - automated password changes
 
   The local foundation model is never downloaded. That alone saves
   several GB of disk space and keeps a model out of RAM. Live Caption and
@@ -752,7 +1133,8 @@ settings. Grouped by the matching Firefox section:
   downloaded.
 - *Ads, suggestions & promos*: search suggestions, promotions, the
   shopping list, Chrome Labs, payment-method queries and Google page
-  translation are all off.
+  translation are all off. So are the Journeys history clusters, the
+  Google side search panel and the sharing hub.
 - *Accounts*: browser sign-in and Sync are disabled. This is also
   required for =ClearBrowsingDataOnExitList=.
 - *Passwords & forms*: Bitwarden handles these. The built-in password
@@ -769,17 +1151,23 @@ settings. Grouped by the matching Firefox section:
   - Hardware acceleration is forced on.
   - No background mode keeps Chromium running after its windows are
     closed.
+  - Autoplay is blocked, as in Firefox.
+  - The disk cache is capped at 64MB (it is cleared on exit anyway), so
+    it doesn't grow to several hundred MB of writes on the slow SSD.
 - *Add-ons*:
   - uBlock Origin Lite and Bitwarden are force-installed from the Chrome
     Web Store.
   - Privacy Badger is blocked (removed if present).
+  - Extensions dropped in by other programs (=BlockExternalExtensions=)
+    are refused, like Firefox's =extensions.enabledScopes=.
   - uBOL is configured through =3rdparty=. That shows up under
     /uBlock Origin Lite/ in =chrome://policy= once the extension is
     installed.
 - *Theme*: a purple toolbar colour, standing in for Firefox's /Purple/
   theme.
 - *Misc*: no default-browser nagging. Component updates stay *on*,
-  because they deliver security fixes and the Safe Browsing lists.
+  because they deliver certificate revocation lists (CRLSets),
+  Certificate Transparency data and other security fixes.
 
 #+NAME: chromium-managed
 #+BEGIN_SRC json
@@ -801,6 +1189,10 @@ settings. Grouped by the matching Firefox section:
   "HttpsOnlyMode": "force_enabled",
   "HttpsUpgradesEnabled": true,
   "EncryptedClientHelloEnabled": true,
+  "BuiltInDnsClientEnabled": true,
+  "DnsOverHttpsMode": "secure",
+  "DnsOverHttpsTemplates": "https://dns10.quad9.net/dns-query",
+  "IntranetRedirectBehavior": 1,
 
   "NetworkPredictionOptions": 2,
   "WebRtcIPHandling": "default_public_interface_only",
@@ -811,12 +1203,9 @@ settings. Grouped by the matching Firefox section:
   "AccessCodeCastEnabled": false,
   "ShowCastIconInToolbar": false,
   "BrowserNetworkTimeQueriesEnabled": false,
+  "DefaultGeolocationSetting": 2,
 
-  "SafeBrowsingProtectionLevel": 1,
-  "SafeBrowsingProxiedRealTimeChecksAllowed": false,
-  "SafeBrowsingDeepScanningEnabled": false,
-  "SafeBrowsingSurveysEnabled": false,
-  "DownloadRestrictions": 4,
+  "SafeBrowsingProtectionLevel": 0,
 
   "MetricsReportingEnabled": false,
   "UrlKeyedAnonymizedDataCollectionEnabled": false,
@@ -827,6 +1216,7 @@ settings. Grouped by the matching Firefox section:
   "MediaRecommendationsEnabled": false,
   "AlternateErrorPagesEnabled": false,
   "SpellCheckServiceEnabled": false,
+  "AccessibilityImageLabelsEnabled": false,
   "ChromeVariations": 1,
 
   "HelpMeWriteSettings": 2,
@@ -846,6 +1236,7 @@ settings. Grouped by the matching Firefox section:
   "GoogleSearchSidePanelEnabled": false,
   "LiveCaptionEnabled": false,
   "LiveTranslateEnabled": false,
+  "AutomatedPasswordChangeSettings": 2,
 
   "SearchSuggestEnabled": false,
   "PromotionsEnabled": false,
@@ -853,6 +1244,9 @@ settings. Grouped by the matching Firefox section:
   "BrowserLabsEnabled": false,
   "PaymentMethodQueryEnabled": false,
   "TranslateEnabled": false,
+  "HistoryClustersVisible": false,
+  "SideSearchEnabled": false,
+  "DesktopSharingHubEnabled": false,
 
   "BrowserSignin": 0,
   "SyncDisabled": true,
@@ -871,6 +1265,8 @@ settings. Grouped by the matching Firefox section:
   "BatterySaverModeAvailability": 2,
   "HardwareAccelerationModeEnabled": true,
   "BackgroundModeEnabled": false,
+  "AutoplayAllowed": false,
+  "DiskCacheSize": 67108864,
 
   "DefaultBrowserSettingEnabled": false,
   "ComponentUpdatesEnabled": true,
@@ -883,6 +1279,7 @@ settings. Grouped by the matching Firefox section:
   "ExtensionInstallBlocklist": [
     "pkehgijcmpdhfbdbbnkijodmdjhbjlgp"
   ],
+  "BlockExternalExtensions": true,
 
   "3rdparty": {
     "extensions": {
@@ -929,18 +1326,38 @@ under niri, and the old =--ozone-platform-hint= switch no longer exists in
 the binary.
 
 All features must go on *one* =--enable-features= line, because a second
-line replaces the first instead of adding to it. On the Haswell Air,
+line replaces the first instead of adding to it. The same goes for
+=--disable-features=. On the Haswell Air,
 VA-API needs =libva-intel-driver= and only decodes H.264. After a
 restart, check =chrome://gpu= → /Video Acceleration Information/. If
 decoding shows as disabled for this driver, add =VaapiIgnoreDriverChecks=
 to the feature list.
 
+Two more flags cover what Firefox already does:
+
+- =--process-per-site=: all tabs from one site share one renderer
+  process, like Firefox's =dom.ipc.processCount.webIsolated= 1. Sites
+  are still isolated from each other, so this saves RAM without
+  weakening site isolation.
+- =--disable-features=: these Google services have no policy.
+  - /AutofillServerCommunication/: Chromium sends a signature of every
+    form you see to Google to classify its fields. Bitwarden fills
+    forms, so nothing is lost.
+  - /OptimizationHints/, /OptimizationHintsFetching/ and
+    /OptimizationTargetPrediction/: page hints fetched from Google and
+    on-device prediction models downloaded from Google, kept in RAM and
+    run on every page.
+
 #+BEGIN_SRC conf :tangle (if (file-directory-p "/usr/lib/chromium") "~/.config/chromium-flags.conf" "no")
 # Chromium flags: tangled from ~/etc/browsers.org. Do not edit by hand.
 # Dark UI and prefers-color-scheme: dark for websites
 --force-dark-mode
+# One renderer process per site, not per tab
+--process-per-site
 # VA-API hardware video decode (i965 on Haswell: H.264 only)
 --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL
+# Google services with no policy
+--disable-features=AutofillServerCommunication,OptimizationHints,OptimizationHintsFetching,OptimizationTargetPrediction
 #+END_SRC
 
 Opt-in for very low memory. This caps the number of renderer processes,
