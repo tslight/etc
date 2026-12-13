@@ -12,7 +12,7 @@ Because your devices feature structurally different architectures, they require 
 |--------+----------------------+----------------------+----------------------|
 | *ThinkPad X13* | AMD Ryzen / Radeon | =power-profiles-daemon= | Native =amd-pstate=, custom udev rule |
 | *ThinkPad X280* | Intel Kaby Lake / iGPU | =TLP= | ACPI Thresholds, =intel-undervolt= |
-| *MacBook Pro 15"* | Intel Haswell/Broadwell | =TLP= | OS Spoofing, =mbpfan=, =intel-undervolt= |
+| *MacBook Pro 15"* | Intel Haswell / Iris Pro 5200 | =TLP= | =schedutil= + EPB, =mbpfan= 2.5+, =intel-undervolt=, FBC |
 | *MacBook Air 11"* | Intel Haswell-ULT / HD 5000 | =TLP= | =schedutil= + EPB, runtime PM, i965 VA-API |
 
 ---
@@ -140,45 +140,239 @@ sudo systemctl enable --now intel-undervolt
 
 ---
 
-* SECTION 3: THE 2015 MACBOOK PRO 15"
-Due to proprietary Apple EFI characteristics, specific kernel level parameters and hardware spoofing rules must be met to drop Intel Haswell/Broadwell CPUs into modern deep C-states.
+* SECTION 3: THE 2015 MACBOOK PRO 15" (MacBookPro11,4)
+The Mid-2015 15" with integrated graphics only. Its sibling, the
+=MacBookPro11,5=, adds an AMD Radeon R9 M370X; parts of this section
+(=apple_set_os=, the GPU notes) do not apply to that model.
 
-** 3.1 Unlocking Deep CPU C-States via OS Spoofing
-Apple's firmware alters native ACPI tables if it detects a non-macOS boot environment, capping battery efficiency. Trick the system using an AUR module:
+** 3.0 Hardware Identification
+
 #+BEGIN_SRC bash
-yay -S apple_set_os-loader
+cat /sys/class/dmi/id/product_name   # MacBookPro11,4
+grep -m1 'model name' /proc/cpuinfo
+lspci -nn | grep -Ei 'vga|network|camera|thunderbolt'
 #+END_SRC
-This exposes the native hardware layout identically to macOS, letting the CPU cleanly transition to low-draw =C6/C7= sleep cycles.
 
-** 3.2 Tailored Fan Curves
-The standard Linux kernel thermal loop triggers excessive fan bursts on older MacBooks. Install =mbpfan= to handle them efficiently:
+| Component | Part | Linux driver |
+|-----------+------+--------------|
+| CPU | Core i7-4770HQ (Haswell/Crystal Well, 2.2-3.4GHz, 47W, no HWP) | =intel_cpufreq= (=intel_pstate= passive) |
+| GPU | Iris Pro 5200 + 128MB eDRAM (200-1200MHz) | =i915=, VA-API via =i965= |
+| SSD | Samsung SSUBX AHCI, Apple blade slot | =ahci= |
+| Wi-Fi | Broadcom BCM43602 | =brcmfmac= (see =brcmfmac.org=) |
+| Camera | FaceTime HD (PCIe, =14e4:1570=) | none (=facetimehd= is AUR) |
+| Thunderbolt | 2 x Falcon Ridge (DSL5520) | =thunderbolt= |
+| SMC | fans, sensors, keyboard backlight | =applesmc= |
+| Battery | =bq20z451=, reports =charge_*= and =current_now= (no =energy_*=) | =sbs= / ACPI |
+
+** 3.1 Audit Snapshot (2026-12-13)
+Kernel =7.3.7-arch1-1=, firmware =489.0.0.0.0=, TLP 1.11.
+
+*Already good:*
+- Deep C-states up to =C7s= via =intel_idle=. S3 (=deep=) is the
+  default sleep state.
+- =thermald= is running and =i915.enable_fbc=1= is on the cmdline.
+- =intel-undervolt= applies -75/-40/-75mV at boot and *after each
+  resume*: it is wanted by =suspend.target= (39 runs for 38 suspends
+  in the previous boot).
+- =i965= VA-API is installed and decodes H.264.
+- Battery: 55 cycles, =charge_full= above design (a recent pack).
+
+*Gaps:*
+- *=mbpfan= fails on every boot* ("could not detect any fan").
+  The kernel's =applesmc= now exposes only the standard hwmon files
+  (=fanN_target=, =pwmN_enable=). The locally built 2.4.0 still looks for
+  the old =fanN_output= / =fanN_manual=. See 3.4.
+- *CPU pinned at max on AC.* =CPU_SCALING_GOVERNOR_ON_AC=performance=
+  in passive mode holds the CPU at its 85% cap (~2.9GHz) all the time:
+  heat and fan noise for no gain. See 3.2.
+- *TLP settings live in =/etc/tlp.conf=*, which overrides any
+  =/etc/tlp.d/= drop-in. See 3.2.
+- *Charge thresholds do nothing.* =START/STOP_CHARGE_THRESH_BAT0= is set,
+  but mainline =applesmc= has no =charge_control_end_threshold=. See 3.3.
+- =XHC1= and =ARPT= (Wi-Fi) are enabled ACPI wake sources. That is fine
+  unless the machine wakes on its own. See 3.8.
+
+** 3.2 TLP Drop-in For The Pro
+Same reasoning as the Air (4.2/4.3): no HWP, so =intel_pstate= runs in
+passive mode. There, =powersave= pins the CPU at 800MHz and
+=performance= pins it at the cap. Use =schedutil= on both.
+
+First move the hand-written settings out of =/etc/tlp.conf= (it is read
+*after* =/etc/tlp.d/= and wins). Comment out every uncommented line in
+it:
+
 #+BEGIN_SRC bash
-sudo pacman -S mbpfan
-sudo systemctl enable --now mbpfan
+sudo sed -i -E 's/^([A-Z_0-9]+=)/#\1/' /etc/tlp.conf
+grep -Ev '^\s*(#|$)' /etc/tlp.conf   # should print nothing
 #+END_SRC
 
-** 3.3 Mitigating Retina Backlight Draw
-The 15" Retina panel demands massive power at high resolutions. Enable **Intel Framebuffer Compression** by appending the following argument directly to your bootloader configuration parameter line:
-#+BEGIN_SRC text
-i915.enable_fbc=1
+#+BEGIN_SRC conf :tangle /sudo::/etc/tlp.d/10-macbookpro11-4.conf :mkdirp yes
+# --- CPU (Haswell i7-4770HQ, intel_pstate passive / intel_cpufreq, no HWP) ---
+# 'powersave' in passive mode = pinned at 800MHz, 'performance' = pinned
+# at the cap. schedutil scales with load.
+CPU_SCALING_GOVERNOR_ON_AC=schedutil
+CPU_SCALING_GOVERNOR_ON_BAT=schedutil
+# Without HWP this sets the Energy Performance Bias (EPB) MSR.
+CPU_ENERGY_PERF_POLICY_ON_AC=balance_performance
+CPU_ENERGY_PERF_POLICY_ON_BAT=power
+# Caps as a share of 3.4GHz: 85% = ~2.9GHz, 50% = ~1.7GHz. Raise
+# _ON_BAT if the desktop feels sluggish.
+CPU_MAX_PERF_ON_AC=85
+CPU_MAX_PERF_ON_BAT=50
+
+# --- Iris Pro 5200 (200-1200MHz) ---
+# 300MHz is tight for compositing 2880x1800; raise to 500-600 if
+# animations or video stutter on battery.
+INTEL_GPU_MIN_FREQ_ON_BAT=200
+INTEL_GPU_MAX_FREQ_ON_BAT=300
+INTEL_GPU_BOOST_FREQ_ON_BAT=300
+
+# --- Storage: Samsung AHCI SSD ---
+SATA_LINKPWR_ON_AC=med_power_with_dipm
+SATA_LINKPWR_ON_BAT=med_power_with_dipm
+
+# --- PCIe ---
+# Revert to 'powersave' if dmesg shows brcmfmac or thunderbolt errors.
+PCIE_ASPM_ON_AC=default
+PCIE_ASPM_ON_BAT=powersupersave
+
+# --- Runtime PM (TLP's defaults; camera and Thunderbolt suspend) ---
+RUNTIME_PM_ON_AC=on
+RUNTIME_PM_ON_BAT=auto
+
+# --- USB ---
+USB_AUTOSUSPEND=1
+# Uncomment if the internal keyboard/trackpad lags after idle:
+#USB_DENYLIST="05ac:0274"
+
+# --- Radios ---
+WIFI_PWR_ON_AC=off
+WIFI_PWR_ON_BAT=on
+DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE="bluetooth"
+
+# --- Audio ---
+SOUND_POWER_SAVE_ON_AC=1
+SOUND_POWER_SAVE_ON_BAT=1
+SOUND_POWER_SAVE_CONTROLLER=Y
+
+# --- Kernel ---
+NMI_WATCHDOG=0
+
+# --- Battery ---
+# Apple SMC: START/STOP_CHARGE_THRESH_BAT0 are not supported, see 3.3.
 #+END_SRC
 
-** 3.4 Hardware Undervolting & Base Daemon
-Apply the same TLP config details from *Section 2.2*. For undervolting older 4th/5th generation Intel cores, match the file parameters below:
-Configure file: =/etc/intel-undervolt.conf=
-#+BEGIN_SRC ini
-undervolt 0 'CPU' -75
-undervolt 1 'GPU' -40
-undervolt 2 'CPU Cache' -75
-#+END_SRC
+Apply and check:
 
-Apply rules:
 #+BEGIN_SRC bash
-sudo intel-undervolt apply
-sudo systemctl enable --now intel-undervolt
+sudo tlp start
+cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor   # schedutil
+cat /sys/devices/system/cpu/cpu0/power/energy_perf_bias     # 4 on AC, 15 on battery
+cat /sys/devices/system/cpu/intel_pstate/max_perf_pct       # 85 on AC, 50 on battery
+sudo tlp-stat -p -e -s
 #+END_SRC
 
-** 3.5 Power Key: Suspend, Not Power Off
+** 3.3 Battery Charge Limiting
+As on the Air (4.4): mainline =applesmc= does not expose
+=charge_control_end_threshold=, so TLP's thresholds and the systemd unit
+from Section 1.4 do nothing on this machine.
+
+- *Option:* the AUR =applesmc-next-dkms= module adds
+  =charge_control_end_threshold= through the SMC =BCLM= key on Intel Macs.
+  No start threshold. Support for this model is not confirmed. Check that
+  the file exists after installing before relying on it. The limit is
+  stored in the SMC, so it persists across reboots and OSes until an SMC
+  reset.
+- *Otherwise:* the pack is nearly new. Avoid leaving it at 100% on a hot
+  desk for long stretches.
+
+** 3.4 Fans (=mbpfan=, Optional)
+The SMC runs the two fans itself (~2000RPM at idle), so =mbpfan= changes
+noise and how early the fans ramp, not battery life. Without it the
+machine is still protected.
+
+=mbpfan= is built from =~/src/mbpfan=. Releases up to 2.4.0 cannot
+find the fans on current kernels. Upstream 2.5.0 supports the hwmon
+layout (=fanN_target=, =pwmN_enable=) and restores fan control after
+resume:
+
+#+BEGIN_SRC bash
+cd ~/src/mbpfan
+git pull
+make
+sudo make install
+sudo systemctl reset-failed mbpfan
+sudo systemctl restart mbpfan
+journalctl -u mbpfan -b --no-pager | tail   # should list both fans
+#+END_SRC
+
+There are two copies of the old binary, =/usr/bin/mbpfan= and
+=/usr/sbin/mbpfan=. Check that =systemctl cat mbpfan= runs the new one.
+
+Current curve in =/etc/mbpfan.conf=: =low_temp 55=, =high_temp 70=,
+=max_temp 85=, =polling_interval 2=.
+
+If you would rather not run it:
+=sudo systemctl disable --now mbpfan=.
+
+** 3.5 Display & Graphics
+The 2880x1800 backlight dominates idle draw:
+
+#+BEGIN_SRC bash
+brightnessctl -d acpi_video0 set 40%
+brightnessctl -d smc::kbd_backlight set 0
+#+END_SRC
+
+*FBC.* Framebuffer compression is off by default on Haswell (disabled
+upstream in 2016 after freezes and video artifacts). It is forced on
+here with =i915.enable_fbc=1= in =/etc/kernel/cmdline=. Check it is
+active, and remove the flag if you see flicker, stale regions or
+freezes:
+
+#+BEGIN_SRC bash
+sudo sh -c 'cat /sys/kernel/debug/dri/*/i915_fbc_status'
+#+END_SRC
+
+After changing =/etc/kernel/cmdline=, rebuild the UKI with
+=sudo mkinitcpio -P=.
+
+*Hardware video decode.* Same as the Air: Haswell needs the legacy
+=i965= driver (=libva-intel-driver=, installed), and has no VP9 or AV1
+decode. Use =enhanced-h264ify= in the browser or =mpv --hwdec=vaapi=.
+
+** 3.6 Idle Devices: Camera & Thunderbolt
+On AC TLP keeps runtime PM =on=, so these show =active=. On battery
+they should suspend:
+
+#+BEGIN_SRC bash
+for d in 04:00.0 05:00.0 07:00.0; do   # camera, TB bridge, TB NHI
+  echo "$d $(cat /sys/bus/pci/devices/0000:$d/power/runtime_status)"
+done   # want: suspended (on battery, nothing plugged in)
+#+END_SRC
+
+If you want the camera, install =facetimehd-dkms= and
+=facetimehd-firmware= (AUR).
+
+** 3.7 Not Needed On This Model
+- *=apple_set_os=:* it stops the firmware from switching off the Intel
+  iGPU on dual-GPU Macs (=11,3=, =11,5=). The =11,4= has only the iGPU.
+  Recent kernels' EFI stub also does this themselves on dual-GPU Macs.
+- *=power-profiles-daemon=:* conflicts with TLP. If a panel wants the
+  PPD D-Bus API, use TLP's =tlp-pd= if your TLP ships it (see 4.3).
+
+** 3.8 Suspend
+- S3 (=deep=) is the default and works. The undervolt is reapplied after
+  resume (3.1). For Wi-Fi resume problems, see =brcmfmac.org=.
+- *Immediate wake after closing the lid:* disable =XHC1= as a wake
+  source, as for the Air (4.8). =/proc/acpi/wakeup= /toggles/, so only
+  write it while it shows =*enabled=:
+
+  #+BEGIN_SRC conf :tangle no
+  # /etc/tmpfiles.d/disable-xhc1-wakeup.conf
+  w /proc/acpi/wakeup - - - - XHC1
+  #+END_SRC
+
+** 3.9 Power Key: Suspend, Not Power Off
 The power key sits top-right of the keyboard, next to Delete, so it is easy
 to hit by accident. By default =systemd-logind= powers off on a single short
 press. Full desktops (GNOME, KDE) take logind's =handle-power-key= inhibitor
@@ -200,6 +394,23 @@ busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
   org.freedesktop.login1.Manager HandlePowerKey HandlePowerKeyLongPress
 #+END_SRC
 /Expected:/ =s "suspend"= and =s "poweroff"=.
+
+** 3.10 Verification Checklist
+Unplug the charger and let the machine idle for a minute, then:
+
+#+BEGIN_SRC bash
+# Battery draw in watts (this pack reports current, not power)
+paste -d' ' /sys/class/power_supply/BAT0/{current_now,voltage_now} \
+  | awk '{printf "%.2f W\n", $1*$2/1e12}'
+
+# Devices still held awake
+grep -H . /sys/bus/pci/devices/*/power/runtime_status | grep -v suspended
+
+# Package C-states: Pkg%pc6/pc7 should dominate at idle (pacman -S turbostat)
+sudo turbostat --quiet --show Pkg%pc2,Pkg%pc3,Pkg%pc6,Pkg%pc7,PkgWatt sleep 10
+
+systemctl --failed   # mbpfan should not be listed
+#+END_SRC
 
 ---
 
@@ -272,7 +483,8 @@ Here is what the live system showed before tuning. Use it as a baseline.
 ** 4.2 How This Differs From The MBP 15" Section
 
 - *Skip =apple_set_os=.* It only matters for exposing the iGPU on dual-GPU
-  MacBook Pros. The Air has one GPU and already reaches C10.
+  MacBook Pros (=11,3=, =11,5=). The Air has one GPU and already reaches
+  C10; the Pro's =11,4= is iGPU-only too.
 - *Skip =mbpfan=.* The SMC already keeps the single fan at its 1200 RPM
   floor at idle. =mbpfan= changes noise, not battery life.
 - *Governor choice matters.* Without HWP, the kernel runs =intel_pstate=
