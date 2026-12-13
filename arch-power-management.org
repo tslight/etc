@@ -178,6 +178,29 @@ sudo intel-undervolt apply
 sudo systemctl enable --now intel-undervolt
 #+END_SRC
 
+** 3.5 Power Key: Suspend, Not Power Off
+The power key sits top-right of the keyboard, next to Delete, so it is easy
+to hit by accident. By default =systemd-logind= powers off on a single short
+press. Full desktops (GNOME, KDE) take logind's =handle-power-key= inhibitor
+and show a dialog instead; minimal compositors such as moonchild do not, so
+one stray press shuts the machine down (seen 2026-12-13: =Power key pressed
+short.= then =Powering off...=).
+
+Suspend on a short press and only power off on a long press:
+#+BEGIN_SRC conf :tangle /sudo::/etc/systemd/logind.conf.d/power-key.conf :mkdirp yes
+[Login]
+HandlePowerKey=suspend
+HandlePowerKeyLongPress=poweroff
+#+END_SRC
+
+Reload logind (safe, does not end sessions) and verify:
+#+BEGIN_SRC bash
+sudo systemctl kill -s HUP systemd-logind
+busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+  org.freedesktop.login1.Manager HandlePowerKey HandlePowerKeyLongPress
+#+END_SRC
+/Expected:/ =s "suspend"= and =s "poweroff"=.
+
 ---
 
 * SECTION 4: THE 11" MACBOOK AIR (MacBookAir6,1)
