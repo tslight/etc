@@ -207,38 +207,44 @@ grep -Ev '^\s*(#|$)' /etc/tlp.conf   # should print nothing
 #+END_SRC
 
 #+BEGIN_SRC conf :tangle /sudo::/etc/tlp.d/10-macbookpro11-4.conf :mkdirp yes
+# TLP 1.11 names: _ON_PRF (performance, on AC), _ON_BAL (balanced, on
+# battery) and _ON_SAV (power-saver, if chosen). Most _SAV settings
+# fall back to _BAL; CPU_MIN/MAX_PERF and DEVICES_TO_DISABLE_*_NOT_IN_USE
+# don't, so power-saver gets those here explicitly.
+
 # --- CPU (Haswell i7-4770HQ, intel_pstate passive / intel_cpufreq, no HWP) ---
 # 'powersave' in passive mode = pinned at 800MHz, 'performance' = pinned
 # at the cap. schedutil scales with load.
-CPU_SCALING_GOVERNOR_ON_AC=schedutil
-CPU_SCALING_GOVERNOR_ON_BAT=schedutil
+CPU_SCALING_GOVERNOR_ON_PRF=schedutil
+CPU_SCALING_GOVERNOR_ON_BAL=schedutil
 # Without HWP this sets the Energy Performance Bias (EPB) MSR.
-CPU_ENERGY_PERF_POLICY_ON_AC=balance_performance
-CPU_ENERGY_PERF_POLICY_ON_BAT=power
+CPU_ENERGY_PERF_POLICY_ON_PRF=balance_performance
+CPU_ENERGY_PERF_POLICY_ON_BAL=power
 # Caps as a share of 3.4GHz: 85% = ~2.9GHz, 50% = ~1.7GHz. Raise
-# _ON_BAT if the desktop feels sluggish.
-CPU_MAX_PERF_ON_AC=85
-CPU_MAX_PERF_ON_BAT=50
+# _ON_BAL if the desktop feels sluggish.
+CPU_MAX_PERF_ON_PRF=85
+CPU_MAX_PERF_ON_BAL=50
+CPU_MAX_PERF_ON_SAV=50
 
 # --- Iris Pro 5200 (200-1200MHz) ---
 # 300MHz is tight for compositing 2880x1800; raise to 500-600 if
 # animations or video stutter on battery.
-INTEL_GPU_MIN_FREQ_ON_BAT=200
-INTEL_GPU_MAX_FREQ_ON_BAT=300
-INTEL_GPU_BOOST_FREQ_ON_BAT=300
+INTEL_GPU_MIN_FREQ_ON_BAL=200
+INTEL_GPU_MAX_FREQ_ON_BAL=300
+INTEL_GPU_BOOST_FREQ_ON_BAL=300
 
 # --- Storage: Samsung AHCI SSD ---
-SATA_LINKPWR_ON_AC=med_power_with_dipm
-SATA_LINKPWR_ON_BAT=med_power_with_dipm
+SATA_LINKPWR_ON_PRF=med_power_with_dipm
+SATA_LINKPWR_ON_BAL=med_power_with_dipm
 
 # --- PCIe ---
 # Revert to 'powersave' if dmesg shows brcmfmac or thunderbolt errors.
-PCIE_ASPM_ON_AC=default
-PCIE_ASPM_ON_BAT=powersupersave
+PCIE_ASPM_ON_PRF=default
+PCIE_ASPM_ON_BAL=powersupersave
 
 # --- Runtime PM (TLP's defaults; camera and Thunderbolt suspend) ---
-RUNTIME_PM_ON_AC=on
-RUNTIME_PM_ON_BAT=auto
+RUNTIME_PM_ON_PRF=on
+RUNTIME_PM_ON_BAL=auto
 
 # --- USB ---
 USB_AUTOSUSPEND=1
@@ -246,13 +252,14 @@ USB_AUTOSUSPEND=1
 #USB_DENYLIST="05ac:0274"
 
 # --- Radios ---
-WIFI_PWR_ON_AC=off
-WIFI_PWR_ON_BAT=on
-DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE="bluetooth"
+WIFI_PWR_ON_PRF=off
+WIFI_PWR_ON_BAL=on
+DEVICES_TO_DISABLE_ON_BAL_NOT_IN_USE="bluetooth"
+DEVICES_TO_DISABLE_ON_SAV_NOT_IN_USE="bluetooth"
 
 # --- Audio ---
-SOUND_POWER_SAVE_ON_AC=1
-SOUND_POWER_SAVE_ON_BAT=1
+SOUND_POWER_SAVE_ON_PRF=1
+SOUND_POWER_SAVE_ON_BAL=1
 SOUND_POWER_SAVE_CONTROLLER=Y
 
 # --- Kernel ---
@@ -507,35 +514,40 @@ sudo systemctl mask systemd-rfkill.service systemd-rfkill.socket
 Put these settings in a drop-in rather than editing =/etc/tlp.conf=:
 
 #+BEGIN_SRC conf :tangle /sudo::/etc/tlp.d/10-macbookair6-1.conf
+# TLP 1.11 names: _ON_PRF (performance, on AC), _ON_BAL (balanced, on
+# battery) and _ON_SAV (power-saver, if chosen). Most _SAV settings
+# fall back to _BAL; CPU_MIN/MAX_PERF and DEVICES_TO_DISABLE_*_NOT_IN_USE
+# don't, so power-saver gets those here explicitly.
+
 # --- CPU (Haswell, intel_pstate passive / intel_cpufreq, no HWP) ---
 # 'powersave' in passive mode = pinned at min freq; use schedutil.
-CPU_SCALING_GOVERNOR_ON_AC=schedutil
-CPU_SCALING_GOVERNOR_ON_BAT=schedutil
+CPU_SCALING_GOVERNOR_ON_PRF=schedutil
+CPU_SCALING_GOVERNOR_ON_BAL=schedutil
 # Without HWP this sets the Energy Performance Bias (EPB) MSR.
-CPU_ENERGY_PERF_POLICY_ON_AC=balance_performance
-CPU_ENERGY_PERF_POLICY_ON_BAT=power
+CPU_ENERGY_PERF_POLICY_ON_PRF=balance_performance
+CPU_ENERGY_PERF_POLICY_ON_BAL=power
 # Turbo (1.4 -> 2.7GHz) costs a lot of heat on a 15W fanned chassis.
 # Set to 1 if the desktop feels sluggish on battery.
-CPU_BOOST_ON_AC=1
-CPU_BOOST_ON_BAT=0
+CPU_BOOST_ON_PRF=1
+CPU_BOOST_ON_BAL=0
 
 # --- Intel HD 5000 (200-1000MHz) ---
-INTEL_GPU_MIN_FREQ_ON_BAT=200
-INTEL_GPU_MAX_FREQ_ON_BAT=600
-INTEL_GPU_BOOST_FREQ_ON_BAT=600
+INTEL_GPU_MIN_FREQ_ON_BAL=200
+INTEL_GPU_MAX_FREQ_ON_BAL=600
+INTEL_GPU_BOOST_FREQ_ON_BAL=600
 
 # --- Storage: Samsung AHCI SSD ---
-SATA_LINKPWR_ON_AC=med_power_with_dipm
-SATA_LINKPWR_ON_BAT=med_power_with_dipm
+SATA_LINKPWR_ON_PRF=med_power_with_dipm
+SATA_LINKPWR_ON_BAL=med_power_with_dipm
 
 # --- PCIe ---
 # 'powersave' is the safe choice. Try 'powersupersave' and watch dmesg
 # for wl / thunderbolt errors.
-PCIE_ASPM_ON_BAT=powersave
+PCIE_ASPM_ON_BAL=powersave
 
 # --- Runtime PM ---
-RUNTIME_PM_ON_AC=on
-RUNTIME_PM_ON_BAT=auto
+RUNTIME_PM_ON_PRF=on
+RUNTIME_PM_ON_BAL=auto
 # Keep TLP's defaults and add the wl blob, which has no runtime-PM support.
 RUNTIME_PM_DRIVER_DENYLIST="mei_me nouveau radeon xhci_hcd wl"
 
@@ -545,13 +557,14 @@ USB_AUTOSUSPEND=1
 #USB_DENYLIST="05ac:0290"
 
 # --- Radios ---
-WIFI_PWR_ON_AC=off
-WIFI_PWR_ON_BAT=on
-DEVICES_TO_DISABLE_ON_BAT_NOT_IN_USE="bluetooth"
+WIFI_PWR_ON_PRF=off
+WIFI_PWR_ON_BAL=on
+DEVICES_TO_DISABLE_ON_BAL_NOT_IN_USE="bluetooth"
+DEVICES_TO_DISABLE_ON_SAV_NOT_IN_USE="bluetooth"
 
 # --- Audio (CS4208) ---
-SOUND_POWER_SAVE_ON_AC=1
-SOUND_POWER_SAVE_ON_BAT=1
+SOUND_POWER_SAVE_ON_PRF=1
+SOUND_POWER_SAVE_ON_BAL=1
 SOUND_POWER_SAVE_CONTROLLER=Y
 
 # --- Kernel ---
@@ -596,7 +609,7 @@ neither TLP nor the systemd unit from Section 1.4 works here.
   is the only option. The =brcmfmac.org= workaround does not apply as
   written.
 - =wl= cannot be runtime-suspended, which is why it is on the TLP
-  denylist. The two levers are 802.11 power save (=WIFI_PWR_ON_BAT=on=,
+  denylist. The two levers are 802.11 power save (=WIFI_PWR_ON_BAL=on=,
   check with =iw dev wlan0 get power_save=) and turning the radio off when
   it is not needed (=rfkill block wlan=).
 - *Unplug the RTL8821AU dongle on battery.* A second radio keeps a USB link
@@ -649,7 +662,7 @@ Revert if you see flicker, stale screen regions or freezes after idle.
 ** 4.7 Idle Devices: Camera & Thunderbolt
 
 - *FaceTime HD camera* has no driver bound, but it stays powered while
-  =power/control= is =on=. TLP's =RUNTIME_PM_ON_BAT=auto= covers it.
+  =power/control= is =on=. TLP's =RUNTIME_PM_ON_BAL=auto= covers it.
   Verify that it suspends:
   
   #+BEGIN_SRC bash
