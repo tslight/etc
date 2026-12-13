@@ -118,10 +118,9 @@ With these settings, earlyoom:
   tab (renderer) processes an =oom_score_adj= of 300 and the browser
   process 0, so a tab is picked first
 - avoids the compositor, Emacs, audio and networking
-- sends a desktop notification (=-n=)
 
 #+BEGIN_SRC sh :tangle /sudo::/etc/default/earlyoom
-EARLYOOM_ARGS="-m 5 -s 10 -r 0 --prefer '^(Isolated Web Co|Web Content|chromium)$' --avoid '^(niri|moonchild|emacs|tmux|foot|pipewire|wireplumber|systemd|iwd)$' -n"
+EARLYOOM_ARGS="-m 5 -s 10 -r 0 --prefer '^(Isolated Web Co|Web Content|chromium)$' --avoid '^(niri|moonchild|emacs|tmux|foot|pipewire|wireplumber|systemd|iwd)$'"
 #+END_SRC
 
 #+BEGIN_SRC bash :tangle no
