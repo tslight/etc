@@ -47,9 +47,11 @@ an upper bound. =about:processes= gives a better per-tab view.
 * SECTION 1: REIN IN FIREFOX
 
 This gives the biggest win. The preferences below are *tangled from
-[[file:browsers.org][browsers.org]]* (section /Low Memory/), together with the
-rest of the =user.js=. They are repeated here for reference only, so that
-two files never overwrite each other's =user.js=.
+[[file:browsers.org][browsers.org]]* (section /Memory & Speed/), together with the
+rest of the browser config. They are repeated here for reference only,
+so that two files never overwrite each other's config. The process and
+back/forward-cache prefs cost speed, so they are only tangled on
+machines with less than 8GB of RAM.
 
 #+BEGIN_SRC js :tangle no
 // Unload background tabs when the system runs low on memory.

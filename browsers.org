@@ -27,11 +27,11 @@ no browser sync. All browsers follow the same policy:
 - DuckDuckGo for search.
 - Session restore, dark mode, and memory saving for the 4GB MacBook Air.
 
-| Browser   | Section                                       | Produces                                                                                      |
-|-----------+-----------------------------------------------+-----------------------------------------------------------------------------------------------|
+| Browser   | Section             | Produces                                                                                   |
+|-----------+---------------------+--------------------------------------------------------------------------------------------|
 | Firefox   | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =/usr/lib/firefox/firefox.cfg= (+ =autoconfig.js=) + =/etc/firefox/policies/policies.json= |
-| LibreWolf | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =librewolf.overrides.cfg= + =/etc/librewolf/policies/policies.json=                          |
-| Chromium  | [[*CHROMIUM][Chromium]]                       | =/etc/chromium/policies/{managed,recommended}/= + flags                                       |
+| LibreWolf | [[*FIREFOX & LIBREWOLF][Firefox & LibreWolf]] | =librewolf.overrides.cfg= + =/etc/librewolf/policies/policies.json=                        |
+| Chromium  | [[*CHROMIUM][Chromium]]            | =/etc/chromium/policies/{managed,recommended}/= + flags                                    |
 
 Each target is only tangled if its browser is installed. None of them
 needs a browser profile, so a new machine can be tangled before any
@@ -67,11 +67,11 @@ LibreWolf:
 
 *** Where Things Go
 
-|                 | Firefox                                             | LibreWolf                                                                      |
-|-----------------+-----------------------------------------------------+--------------------------------------------------------------------------------|
-| Preferences     | =/usr/lib/firefox/firefox.cfg=                       | =~/.config/librewolf/librewolf/librewolf.overrides.cfg= (or =~/.librewolf/=)   |
-| Turned on by    | =/usr/lib/firefox/defaults/pref/autoconfig.js=       | LibreWolf itself                                                               |
-| =policies.json= | =/etc/firefox/policies/policies.json=               | =/etc/librewolf/policies/policies.json=                                        |
+|                 | Firefox                                        | LibreWolf                                                                    |
+|-----------------+------------------------------------------------+------------------------------------------------------------------------------|
+| Preferences     | =/usr/lib/firefox/firefox.cfg=                 | =~/.config/librewolf/librewolf/librewolf.overrides.cfg= (or =~/.librewolf/=) |
+| Turned on by    | =/usr/lib/firefox/defaults/pref/autoconfig.js= | LibreWolf itself                                                             |
+| =policies.json= | =/etc/firefox/policies/policies.json=          | =/etc/librewolf/policies/policies.json=                                      |
 
 =/opt/<browser>= replaces =/usr/lib/<browser>= for the AUR =-bin=
 packages. [[*TANGLE TARGETS][Tangle Targets]] explains how LibreWolf's
@@ -615,40 +615,65 @@ user_pref("browser.download.alwaysOpenPanel", false);
 user_pref("layout.forms.reveal-password-button.enabled", true);
 #+END_SRC
 
-** LOW MEMORY (4GB MACHINES)
+** MEMORY & SPEED
 
-Tab unloading, one process per site, no back/forward page cache and the
-64MB memory cache cap come from =arch-low-ram.org=, which explains why
-each one helps. Everything here is harmless on machines with more RAM.
-The rest:
+Tab unloading and the 64MB memory cache cap come from
+=arch-low-ram.org=, which explains why each one helps. These are
+harmless on machines with more RAM, and apply everywhere:
 
 - Background tabs are unloaded once less than 10% of RAM is available.
   On the 4GB Air that is about 400MB, so Firefox frees
   tabs well before earlyoom (=arch-low-ram.org=) has to kill one.
-- No spare content process is started in advance. Opening a tab is a
-  little slower, but one fewer process sits in RAM.
 - New-tab pages aren't preloaded. New tabs are blank anyway.
 - The accessibility engine never starts. Under GTK, a desktop component
   that queries accessibility can switch it on, and it then slows down
   every page. No screen reader is used here. Remove this line if one
   ever is.
+- Request pacing is off. Firefox holds back some requests when a page
+  makes many at once. Without it they all go out immediately, so busy
+  pages load a little faster. Nothing extra is sent.
+- IPv4 is tried before IPv6, as in Firefox. LibreWolf prefers IPv6,
+  which is slower on networks where IPv6 works badly.
 
 #+BEGIN_SRC js
-// --- Low memory ---
+// --- Memory & speed ---
 // Unload background tabs when the system runs low on memory (<10% available)
 user_pref("browser.tabs.unloadOnLowMemory", true);
 user_pref("browser.low_commit_space_threshold_percent", 10);
-// No preallocated content process, no preloaded new tab
-user_pref("dom.ipc.processPrelaunch.enabled", false);
+// No preloaded new tab
 user_pref("browser.newtab.preload", false);
 // Keep the accessibility engine off
 user_pref("accessibility.force_disabled", 1);
-// One content process per site instead of several
-user_pref("dom.ipc.processCount.webIsolated", 1);
-// Don't keep rendered back/forward pages in RAM
-user_pref("browser.sessionhistory.max_total_viewers", 0);
 // Cap the in-memory cache at 64MB (value is in KB)
 user_pref("browser.cache.memory.capacity", 65536);
+// Send a page's requests without pacing
+user_pref("network.http.pacing.requests.enabled", false);
+user_pref("network.dns.preferIPv6", false);
+#+END_SRC
+
+*** Low RAM Only
+
+The prefs below trade speed for memory. They are tangled only on
+machines with less than 8GB of RAM (the Air), checked with Emacs's
+=memory-info= at tangle time (see [[*TANGLE TARGETS][Tangle targets]]). Machines with more
+RAM keep Firefox's faster defaults:
+
+| Pref                       | Low RAM | Default (faster)                                       |
+|----------------------------+---------+--------------------------------------------------------|
+| Back/forward cache         | off     | the last pages stay rendered, so Back is instant       |
+| Spare content process      | none    | one is ready, so a new site opens sooner               |
+| Content processes per site | 1       | 4, so one heavy tab doesn't slow the site's other tabs |
+
+None of these affects privacy or the isolation between sites.
+
+#+BEGIN_SRC js :noweb-ref low-ram-js
+// --- Low RAM only ---
+// Don't keep rendered back/forward pages in RAM
+user_pref("browser.sessionhistory.max_total_viewers", 0);
+// No preallocated content process
+user_pref("dom.ipc.processPrelaunch.enabled", false);
+// One content process per site instead of several
+user_pref("dom.ipc.processCount.webIsolated", 1);
 #+END_SRC
 
 Turning off site isolation (Fission) saves a lot more memory, but weakens
@@ -901,6 +926,9 @@ The targets only depend on where the browser is installed:
   =~/.config/librewolf/librewolf=). An empty =~/.librewolf= doesn't count.
   That was checked by running LibreWolf 161 against fresh home
   directories.
+- On machines with less than 8GB of RAM, the [[*Low RAM Only][low-RAM prefs]] are
+  appended to both files, and to Chromium's flags and policies. Tangle
+  again after adding or removing RAM.
 
 The files added to =/usr/lib/firefox= aren't owned by the =firefox=
 package, so pacman leaves them alone on upgrades.
@@ -925,10 +953,18 @@ function user_pref(name, value) { pref(name, value); }
 <<user-js>>
 #+END_SRC
 
+#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (let ((d (seq-find #'file-directory-p '("/usr/lib/firefox" "/opt/firefox")))) (if (and d (< (car (memory-info)) 8000000)) (concat "/sudo::" d "/firefox.cfg") "no"))
+<<low-ram-js>>
+#+END_SRC
+
 #+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (if (seq-find #'file-directory-p '("/usr/lib/librewolf" "/opt/librewolf")) (if (file-exists-p "~/.librewolf/profiles.ini") "~/.librewolf/librewolf.overrides.cfg" (let ((x (getenv "XDG_CONFIG_HOME"))) (expand-file-name "librewolf/librewolf/librewolf.overrides.cfg" (if (and x (not (equal x ""))) x "~/.config")))) "no")
 // LibreWolf overrides: tangled from ~/etc/browsers.org. Do not edit by hand.
 function user_pref(name, value) { pref(name, value); }
 <<user-js>>
+#+END_SRC
+
+#+BEGIN_SRC js :noweb yes :noweb-ref none :tangle (if (and (seq-find #'file-directory-p '("/usr/lib/librewolf" "/opt/librewolf")) (< (car (memory-info)) 8000000)) (if (file-exists-p "~/.librewolf/profiles.ini") "~/.librewolf/librewolf.overrides.cfg" (let ((x (getenv "XDG_CONFIG_HOME"))) (expand-file-name "librewolf/librewolf/librewolf.overrides.cfg" (if (and x (not (equal x ""))) x "~/.config")))) "no")
+<<low-ram-js>>
 #+END_SRC
 
 LibreWolf's own =librewolf.cfg= sets a few prefs with =pref()= rather
@@ -965,13 +1001,13 @@ With this file tangled, Sync no longer provides any settings, add-ons,
 theme or search config. Only personal *data* remains. That data doesn't
 belong in a public dotfiles repo:
 
-| Data            | Replacement                                                                                       |
-|-----------------+---------------------------------------------------------------------------------------------------|
-| Passwords       | Bitwarden (already)                                                                               |
-| Bookmarks       | Library → /Import and Backup/ → /Backup…/ (JSON) or /Export to HTML/. Keep it outside this repo. |
-| History         | Stays in the local profile. LibreWolf can import it (see below).                                  |
-| Open tabs       | Session restore (=browser.startup.page=3=), local only                                            |
-| uBO custom rules | Add them to =toOverwrite.filters= in the policy, or uBO → Settings → /Back up to file/          |
+| Data             | Replacement                                                                                      |
+|------------------+--------------------------------------------------------------------------------------------------|
+| Passwords        | Bitwarden (already)                                                                              |
+| Bookmarks        | Library → /Import and Backup/ → /Backup…/ (JSON) or /Export to HTML/. Keep it outside this repo. |
+| History          | Stays in the local profile. LibreWolf can import it (see below).                                 |
+| Open tabs        | Session restore (=browser.startup.page=3=), local only                                           |
+| uBO custom rules | Add them to =toOverwrite.filters= in the policy, or uBO → Settings → /Back up to file/           |
 
 Before tangling:
 
@@ -1093,18 +1129,18 @@ uBOL is configured through the same policy file:
 
 *** What Chromium Can't Match
 
-| Firefox feature                               | Chromium situation                                                                  |
-|-----------------------------------------------+-------------------------------------------------------------------------------------|
-| Strict Enhanced Tracking Protection lists     | No built-in tracker lists. Third-party cookie blocking + uBOL instead.               |
-| Global Privacy Control                        | No setting or policy.                                                               |
-| Referer trimming (=XOriginTrimmingPolicy=)    | No policy. Chromium's default (=strict-origin-when-cross-origin=) is already close. |
-| resistFingerprinting                          | No equivalent. Only the Brave/ungoogled forks add fingerprinting defences.          |
-| On-device translation                         | Chromium's translate sends page text to Google, so it is *off* here.                |
-| Vertical tabs, compact density, Ctrl+Tab MRU  | No policy. Check =chrome://flags= if wanted.                                        |
-| DRM (Widevine)                                | Arch's =chromium= doesn't ship Widevine (=chromium-widevine= in the AUR).           |
-| H.264-only video (AV1 and VP9 off)            | No flag or policy. The /enhanced-h264ify/ extension does it, if wanted.              |
-| Purple theme add-on                           | =BrowserThemeColor= sets a purple colour instead.                                   |
-| One AI kill switch (=AIControls=)             | =GenAiDefaultSettings= is only honoured from cloud management. Each AI feature is switched off individually instead. |
+| Firefox feature                              | Chromium situation                                                                                                   |
+|----------------------------------------------+----------------------------------------------------------------------------------------------------------------------|
+| Strict Enhanced Tracking Protection lists    | No built-in tracker lists. Third-party cookie blocking + uBOL instead.                                               |
+| Global Privacy Control                       | No setting or policy.                                                                                                |
+| Referer trimming (=XOriginTrimmingPolicy=)   | No policy. Chromium's default (=strict-origin-when-cross-origin=) is already close.                                  |
+| resistFingerprinting                         | No equivalent. Only the Brave/ungoogled forks add fingerprinting defences.                                           |
+| On-device translation                        | Chromium's translate sends page text to Google, so it is *off* here.                                                 |
+| Vertical tabs, compact density, Ctrl+Tab MRU | No policy. Check =chrome://flags= if wanted.                                                                         |
+| DRM (Widevine)                               | Arch's =chromium= doesn't ship Widevine (=chromium-widevine= in the AUR).                                            |
+| H.264-only video (AV1 and VP9 off)           | No flag or policy. The /enhanced-h264ify/ extension does it, if wanted.                                              |
+| Purple theme add-on                          | =BrowserThemeColor= sets a purple colour instead.                                                                    |
+| One AI kill switch (=AIControls=)            | =GenAiDefaultSettings= is only honoured from cloud management. Each AI feature is switched off individually instead. |
 
 ** CHROMIUM MANAGED POLICIES
 
@@ -1189,8 +1225,11 @@ settings. Grouped by the matching Firefox section:
 - *Shutdown cleaning*: the cache and autofill data are cleared on exit,
   the same as Firefox. Cookies and history are kept.
 - *Memory & battery* (the 4GB Air):
-  - Memory Saver is on at /maximum/, so background tabs are discarded
-    early.
+  - Memory Saver is on. With less than 8GB of RAM it is set to
+    /maximum/, so background tabs are discarded early. Otherwise it is
+    /moderate/: a tab is only discarded after a long time unused, so
+    switching back rarely means a reload. Its level is in a file of its own (see
+    [[*CHROMIUM TANGLE TARGETS][Chromium tangle targets]]).
   - Background tabs are frozen.
   - Intensive wake-up throttling limits timers in hidden tabs.
   - Battery Saver turns on whenever the laptop is on battery.
@@ -1305,7 +1344,6 @@ settings. Grouped by the matching Firefox section:
   "ClearBrowsingDataOnExitList": ["cached_images_and_files", "autofill"],
 
   "HighEfficiencyModeEnabled": true,
-  "MemorySaverModeSavings": 2,
   "BackgroundTabFreezingEnabled": true,
   "IntensiveWakeUpThrottlingEnabled": true,
   "BatterySaverModeAvailability": 2,
@@ -1381,10 +1419,12 @@ to the feature list.
 
 Two more flags cover what Firefox already does:
 
-- =--process-per-site=: all tabs from one site share one renderer
-  process, like Firefox's =dom.ipc.processCount.webIsolated= 1. Sites
-  are still isolated from each other, so this saves RAM without
-  weakening site isolation.
+- =--process-per-site=, only with less than 8GB of RAM: all tabs from one
+  site share one renderer process, like Firefox's
+  =dom.ipc.processCount.webIsolated= 1 (see [[*Low RAM Only][Low RAM only]]). Sites are
+  still isolated from each other, so this saves RAM without weakening
+  site isolation. With more RAM, each tab keeps its own process, so a
+  heavy tab doesn't slow down other tabs from the same site.
 - =--disable-features=: these Google services have no policy.
   - /AutofillServerCommunication/: Chromium sends a signature of every
     form you see to Google to classify its fields. Bitwarden fills
@@ -1398,12 +1438,15 @@ Two more flags cover what Firefox already does:
 # Chromium flags: tangled from ~/etc/browsers.org. Do not edit by hand.
 # Dark UI and prefers-color-scheme: dark for websites
 --force-dark-mode
-# One renderer process per site, not per tab
---process-per-site
 # VA-API hardware video decode (i965 on Haswell: H.264 only)
 --enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL
 # Google services with no policy
 --disable-features=AutofillServerCommunication,OptimizationHints,OptimizationHintsFetching,OptimizationTargetPrediction
+#+END_SRC
+
+#+BEGIN_SRC conf :tangle (if (and (file-directory-p "/usr/lib/chromium") (< (car (memory-info)) 8000000)) (let ((x (getenv "XDG_CONFIG_HOME"))) (expand-file-name "chromium-flags.conf" (if (and x (not (equal x ""))) x "~/.config"))) "no")
+# One renderer process per site, not per tab
+--process-per-site
 #+END_SRC
 
 Opt-in for very low memory. This caps the number of renderer processes,
@@ -1416,11 +1459,22 @@ isolation, the same trade-off as Firefox's Fission switch:
 
 ** CHROMIUM TANGLE TARGETS
 
-Both policy files are only written if Chromium is installed. The file
-name is arbitrary: Chromium reads every =*.json= in each directory.
+The policy files are only written if Chromium is installed. The file
+names are arbitrary: Chromium reads every =*.json= in each directory.
+The Memory Saver level is in a file of its own,
+=browsers-org-memory.json=, because it depends on the machine's RAM: 2
+(maximum) with less than 8GB, otherwise 0 (moderate).
 
 #+BEGIN_SRC json :noweb yes :tangle (if (file-directory-p "/usr/lib/chromium") "/sudo::/etc/chromium/policies/managed/browsers-org.json" "no")
 <<chromium-managed>>
+#+END_SRC
+
+#+BEGIN_SRC json :tangle (if (and (file-directory-p "/usr/lib/chromium") (>= (car (memory-info)) 8000000)) "/sudo::/etc/chromium/policies/managed/browsers-org-memory.json" "no")
+{ "MemorySaverModeSavings": 0 }
+#+END_SRC
+
+#+BEGIN_SRC json :tangle (if (and (file-directory-p "/usr/lib/chromium") (< (car (memory-info)) 8000000)) "/sudo::/etc/chromium/policies/managed/browsers-org-memory.json" "no")
+{ "MemorySaverModeSavings": 2 }
 #+END_SRC
 
 #+BEGIN_SRC json :noweb yes :tangle (if (file-directory-p "/usr/lib/chromium") "/sudo::/etc/chromium/policies/recommended/browsers-org.json" "no")
