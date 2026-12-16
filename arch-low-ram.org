@@ -161,10 +161,13 @@ uses only about 1.1GiB of real RAM.
 badly, zram can fill real RAM and the machine locks up instead of an OOM
 kill happening.
 
+Capped at 16GiB, though: the same file goes on every machine, and a 64GB
+laptop has no use for a 64GiB zram it will never fill.
+
 #+BEGIN_SRC conf :tangle /sudo::/etc/systemd/zram-generator.conf
 [zram0]
 compression-algorithm = zstd
-zram-size = ram
+zram-size = min(ram, 16384)
 swap-priority = 100
 #+END_SRC
 

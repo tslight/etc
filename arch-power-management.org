@@ -232,6 +232,11 @@ CPU_MAX_PERF_ON_SAV=50
 INTEL_GPU_MIN_FREQ_ON_BAL=200
 INTEL_GPU_MAX_FREQ_ON_BAL=300
 INTEL_GPU_BOOST_FREQ_ON_BAL=300
+# on the mains, the whole range back: tlp leaves the battery's caps in
+# place otherwise, until a reboot
+INTEL_GPU_MIN_FREQ_ON_PRF=200
+INTEL_GPU_MAX_FREQ_ON_PRF=1200
+INTEL_GPU_BOOST_FREQ_ON_PRF=1200
 
 # --- Storage: Samsung AHCI SSD ---
 SATA_LINKPWR_ON_PRF=med_power_with_dipm
@@ -535,6 +540,11 @@ CPU_BOOST_ON_BAL=0
 INTEL_GPU_MIN_FREQ_ON_BAL=200
 INTEL_GPU_MAX_FREQ_ON_BAL=600
 INTEL_GPU_BOOST_FREQ_ON_BAL=600
+# on the mains, the whole range back: tlp leaves the battery's caps in
+# place otherwise, until a reboot
+INTEL_GPU_MIN_FREQ_ON_PRF=200
+INTEL_GPU_MAX_FREQ_ON_PRF=1000
+INTEL_GPU_BOOST_FREQ_ON_PRF=1000
 
 # --- Storage: Samsung AHCI SSD ---
 SATA_LINKPWR_ON_PRF=med_power_with_dipm

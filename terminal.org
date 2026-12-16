@@ -120,8 +120,24 @@
 #+begin_src conf :tangle ~/.tmux.conf
   bind v new-window -c "#{pane_current_path}" nvim
   bind y new-window -c "#{pane_current_path}" yazi
-  bind g popup -d "#{pane_current_path}" -w 80% -h 80% -E lazygit
+  bind g new-pane -c "#{pane_current_path}" -x 80% -y 80% -X 10% -Y 10% lazygit
   bind b new-window btm
+#+end_src
+
+* LAZYGIT
+
+lazygit runs in a floating tmux pane, which, unlike a popup, doesn't
+take every key and click until it closes, so tmux keeps ctrl+b (its
+prefix). Move lazygit's filter off it, to F, and don't nag about
+updates: pacman does those.
+
+#+begin_src yaml :tangle ~/.config/lazygit/config.yml
+  update:
+    method: never
+  disableStartupPopups: true
+  keybinding:
+    files:
+      openStatusFilter: F
 #+end_src
 
 * YAZI
